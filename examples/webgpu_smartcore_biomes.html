@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>three.js webgpu - smart core: a land made from a seed</title>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+		<link type="text/css" rel="stylesheet" href="main.css">
+		<style>
+			body { background: #000; }
+			#status { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font: 12px monospace; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; pointer-events: none; text-align: left; white-space: pre-wrap; }
+			#loading { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: #0c0f12; color: #dfe5ea; font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; transition: opacity 0.6s ease; }
+			#loading.done { opacity: 0; pointer-events: none; }
+			#loading h1 { margin: 0; font-size: 22px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; }
+			#loading .track { width: min(320px, 60vw); height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+			#loading .bar { width: 0%; height: 100%; border-radius: 2px; background: #9ccf6a; transition: width 0.25s ease-out; }
+			#loading .stage { min-height: 1.4em; color: #8b97a2; }
+			#loading.failed .bar { background: #d9694f; }
+			#loading.failed .stage { color: #e9b3a6; max-width: 80vw; white-space: pre-wrap; text-align: center; }
+		</style>
+	</head>
+	<body>
+
+		<div id="info">
+			<a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> webgpu - Smart Core: an endless land made from a seed, each biome with its own grass and ground<br/>
+			Click to look around (Esc gives the mouse back). W A S D walk, Shift runs, Ctrl crouches, Space jumps, F flies (E / Q up / down, wheel = speed)<br/>
+			V view, Z / X weather, 1 - 5 lawn, L lawn on / off, [ ] wind, T / G time of day, P pause, - / = sky slower / faster
+		</div>
+		<div id="status"></div>
+		<div id="loading" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+			<h1>Smart Core</h1>
+			<div class="track"><div class="bar"></div></div>
+			<div class="stage">Starting</div>
+		</div>
+
+		<script type="importmap">
+			{
+				"imports": {
+					"three": "../build/three.webgpu.js",
+					"three/webgpu": "../build/three.webgpu.js",
+					"three/tsl": "../build/three.tsl.js",
+					"three/addons/": "./jsm/"
+				}
+			}
+		</script>
+
+		<script type="module">
+
+			// A port of Smart Core's land (--map biomes): Smart World makes the land from a seed, Smart
+			// Grass draws its ground and grows every plant on it, Smart Clouds draws the sky and lights
+			// both. The modules run their own passes on the renderer's device (jsm/smartcore); what they
+			// make is a picture, which three.js puts on screen.
+			//
+			// Options, as the original's command line has them: ?seed=7&weather=broken&lawn=patchy&time=15
+			// &timescale=10&paused&fly&eye-height=30&east=0&south=0&yaw=90&pitch=-12&fov=70&exposure=0.3
+			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&no-lawn&map=flat&samples=4&width=1600&height=900
+
+			import * as THREE from 'three/webgpu';
+			import { texture, uv } from 'three/tsl';
+
+			import { Camera } from 'three/addons/smartcore/engine/Camera.js';
+			import { Sun } from 'three/addons/smartcore/engine/Sun.js';
+			import { SimulationClock } from 'three/addons/smartcore/engine/SimulationClock.js';
+			import { CameraInputReader, CameraMode, FirstPersonCamera } from 'three/addons/smartcore/engine/FirstPerson.js';
+			import { WeatherPreset } from 'three/addons/smartcore/sky/clouds/WeatherPreset.js';
+			import { WeatherSystem } from 'three/addons/smartcore/sky/clouds/WeatherSystem.js';
+			import { LawnPreset, LawnSystem } from 'three/addons/smartcore/grass/lawn/LawnSystem.js';
+			import { Wind } from 'three/addons/smartcore/grass/lawn/Wind.js';
+			import { LandAroundClient } from 'three/addons/smartcore/world/LandAroundClient.js';
+			import { Renderer } from 'three/addons/smartcore/core/Renderer.js';
+
+			const DegreesToRadians = Math.PI / 180, RadiansToDegrees = 180 / Math.PI;
+
+			/** Hours the sun moves per real second while a time-of-day key is held. */
+			const TimeOfDayKeySpeed = 1.5;
+
+			/** The wind over the lawn as a share of the wind that moves the clouds three kilometres up: the air is slowed by the ground it drags over. */
+			const GroundWindShare = 0.25;
+
+			/** How fast the wind keys change the wind's strength, per real second, and how far they can take it. */
+			const WindKeySpeed = 1, MaxWindStrength = 4;
+
+			/** One exposure serves both: sunlit cloud and sunlit straw are about equally bright. */
+			const DefaultExposure = 0.30;
+
+			/** The views the V key goes through: eye height (m), pitch and field of view (degrees). */
+			const Views = [
+				{ name: 'Standing', eyeHeight: 1.6, pitch: - 12, fov: 70 },
+				{ name: 'Looking up', eyeHeight: 1.6, pitch: 42, fov: 70 },
+				{ name: 'Looking down', eyeHeight: 1.2, pitch: - 90, fov: 50 },
+				{ name: 'Blade level', eyeHeight: 0.12, pitch: 4, fov: 60 },
+			];
+
+			/** How many frames are drawn before the picture is shown: the swatches of ground are made in them, and the nearest of the far ground. */
+			const FirstFrames = 24;
+
+			const params = new URLSearchParams( location.search );
+			const number = name => params.has( name ) && params.get( name ) !== '' ? Number( params.get( name ) ) : null;
+			const status = document.getElementById( 'status' );
+
+			// The first load: how far along it is (0 to 1) and what is being made.
+			const loading = document.getElementById( 'loading' );
+			const progress = ( share, stage ) => {
+
+				const percent = Math.round( Math.min( Math.max( share, 0 ), 1 ) * 100 );
+				loading.querySelector( '.bar' ).style.width = percent + '%';
+				loading.setAttribute( 'aria-valuenow', percent );
+				if ( stage !== undefined ) loading.querySelector( '.stage' ).textContent = stage;
+
+			};
+
+			try {
+
+				await main();
+
+			} catch ( error ) {
+
+				loading.classList.add( 'failed' );
+				loading.querySelector( '.stage' ).textContent = navigator.gpu ? String( error.message ?? error ) : 'This needs WebGPU: try a current Chrome or Edge on a desktop.';
+				throw error;
+
+			}
+
+			async function main() {
+
+				const options = {
+					map: params.get( 'map' ) ?? 'biomes',
+					seed: number( 'seed' ) ?? 1,
+					weather: WeatherPreset.find( params.get( 'weather' ) ?? '' ) ?? WeatherPreset.Scattered,
+					lawn: LawnPreset.find( params.get( 'lawn' ) ?? '' ) ?? LawnPreset.Parched,
+					samples: number( 'samples' ) === 1 ? 1 : 4,
+				};
+
+				// The device is made with what the passes ask of it, and three.js is handed it.
+				const device = await Renderer.requestDevice();
+				performance.mark( 'smartcore:device' );
+				const errors = [];
+				device.addEventListener( 'uncapturederror', event => {
+
+					if ( errors.length < 8 ) errors.push( event.error.message );
+					console.error( event.error.message );
+
+				} );
+
+				const renderer = new THREE.WebGPURenderer( { device, antialias: false } );
+				renderer.setPixelRatio( 1 );
+				const fixed = number( 'width' ) !== null && number( 'height' ) !== null;
+				const size = () => fixed ? { width: number( 'width' ), height: number( 'height' ) } : { width: window.innerWidth, height: window.innerHeight };
+				renderer.setSize( size().width, size().height );
+				document.body.appendChild( renderer.domElement );
+				await renderer.init();
+
+				const camera = new Camera();
+				camera.exposure = DefaultExposure;
+				const sun = new Sun();
+
+				// Real clouds drift slowly, so the sky's time runs ten times faster than real unless told otherwise.
+				const clock = new SimulationClock();
+				clock.timeScale = 10;
+
+				const weather = new WeatherSystem( options.weather );
+				const lawn = new LawnSystem( options.lawn );
+				const wind = new Wind();
+				let windStrength = 1, lawnTime = 0, viewIndex = 0;
+				let drawLawn = ! params.has( 'no-lawn' );
+
+				// The land round the camera, made by workers from the seed - and, while they make it, the sky and the lawn.
+				let land = null;
+				let ground = { heightAt: () => 0 };
+				let start = null;
+				const began = performance.now();
+
+				if ( options.map === 'biomes' ) {
+
+					const worker = new Worker( new URL( './jsm/smartcore/world/LandAroundWorker.js', import.meta.url ), { type: 'module' } );
+					const asked = number( 'east' ) !== null || number( 'south' ) !== null ? { x: number( 'east' ) ?? 0, y: number( 'south' ) ?? 0 } : null;
+
+					// (A pool of workers makes the blocks: as many as the processor has cores to spare, up to eight.)
+					const workers = number( 'workers' ) ?? Math.min( Math.max( ( navigator.hardwareConcurrency ?? 4 ) - 2, 1 ), 8 );
+					land = new LandAroundClient( worker, { seed: options.seed, around: asked, near: { x: 0, y: 0 }, workers } );
+
+				}
+
+				let created = false;
+				const making = Renderer.create( device, size(), {
+					samples: options.samples, land, farTiles: ! params.has( 'no-far-tiles' ), farPictures: number( 'far-pictures' ) ?? undefined, listBlades: ! params.has( 'direct-blades' ), bladeSlots: number( 'blade-slots' ) ?? undefined,
+				} ).then( made => {
+
+					created = true;
+					performance.mark( 'smartcore:created' );
+					return made;
+
+				} );
+
+				if ( land !== null ) {
+
+					start = await land.ready;
+					performance.mark( 'smartcore:land-ready' );
+
+					// (Sixty-four blocks to each square: the bar follows those still to be made.)
+					const blocks = land.levels * 64;
+					let most = 0;
+
+					while ( ! land.whole || land.waiting > 0 ) {
+
+						if ( land.whole || land.waiting > 0 ) most = Math.max( most, 1 - land.waiting / blocks );
+						progress( 0.04 + 0.62 * most + ( created ? 0.2 : 0 ), 'Making the land' );
+						await Promise.race( [ making, new Promise( resolve => setTimeout( resolve, 30 ) ) ] );
+						if ( created ) await new Promise( resolve => setTimeout( resolve, 30 ) );
+
+					}
+
+					performance.mark( 'smartcore:land-whole' );
+					camera.position = [ start.x, 0, start.y ];
+					ground = { heightAt: ( x, z ) => land.heightAt( { x, y: z } ) };
+					console.log( `Map: biomes, seed ${ options.seed }; starting at ${ start.x.toFixed( 0 ) } m east, ${ start.y.toFixed( 0 ) } m south; the land round it made in ${ ( ( performance.now() - began ) / 1000 ).toFixed( 2 ) } s` );
+
+				} else {
+
+					const east = number( 'east' ), south = number( 'south' );
+					camera.position = [ east ?? 0, 0, south ?? 0 ];
+
+				}
+
+				if ( ! created ) progress( 0.66, 'Making the sky and the lawn' );
+				const core = await making;
+				progress( 0.86, 'Growing the grass' );
+
+				// On foot unless told otherwise. A camera put at a height of its own is left there, flying.
+				const applyView = view => {
+
+					const at = camera.position;
+					camera.position = [ at[ 0 ], ground.heightAt( at[ 0 ], at[ 2 ] ) + view.eyeHeight, at[ 2 ] ];
+					camera.pitch = view.pitch * DegreesToRadians;
+					camera.fovY = view.fov * DegreesToRadians;
+
+				};
+
+				applyView( Views[ 0 ] );
+				if ( number( 'eye-height' ) !== null ) camera.position = [ camera.position[ 0 ], ground.heightAt( camera.position[ 0 ], camera.position[ 2 ] ) + number( 'eye-height' ), camera.position[ 2 ] ];
+				if ( number( 'yaw' ) !== null ) camera.yaw = number( 'yaw' ) * DegreesToRadians;
+				if ( number( 'pitch' ) !== null ) camera.pitch = Math.min( Math.max( number( 'pitch' ), - 90 ), 90 ) * DegreesToRadians;
+				if ( number( 'fov' ) !== null ) camera.fovY = Math.min( Math.max( number( 'fov' ), 5 ), 140 ) * DegreesToRadians;
+				if ( number( 'exposure' ) !== null ) camera.exposure = number( 'exposure' );
+				if ( number( 'time' ) !== null ) sun.timeOfDay = number( 'time' );
+				if ( number( 'timescale' ) !== null ) clock.timeScale = number( 'timescale' );
+				clock.paused = params.has( 'paused' );
+
+				const flying = params.has( 'fly' ) || number( 'eye-height' ) !== null;
+				const view = new FirstPersonCamera( camera, ground, flying ? CameraMode.Fly : CameraMode.Walk );
+				const controls = new CameraInputReader( renderer.domElement );
+				const turn = number( 'turn' ) ?? 0;
+
+				// One wind for both: what moves the clouds also sways the grass, more gently and in the same direction.
+				const blowOverLawn = seconds => {
+
+					const sky = weather.settings;
+					wind.directionDegrees = sky.windDirection * RadiansToDegrees;
+					wind.speed = ( number( 'wind' ) ?? sky.windSpeed * GroundWindShare ) * windStrength;
+					wind.update( seconds );
+
+				};
+
+				if ( number( 'advance' ) > 0 ) {
+
+					// Wind and evolution are linear in time, so one big step equals many small ones.
+					weather.update( 0, number( 'advance' ) );
+					blowOverLawn( number( 'advance' ) / clock.timeScale );
+
+				}
+
+				// The picture the modules make, as a texture of three.js's, on a quad that fills the screen.
+				const material = new THREE.MeshBasicNodeMaterial();
+				const quad = new THREE.QuadMesh( material );
+				let shown = null;
+				const showPicture = () => {
+
+					shown?.dispose();
+					shown = new THREE.ExternalTexture( core.picture );
+					shown.colorSpace = THREE.SRGBColorSpace;
+					shown.generateMipmaps = false;
+					shown.minFilter = shown.magFilter = THREE.LinearFilter;
+					material.colorNode = texture( shown, uv() );
+					material.needsUpdate = true;
+
+				};
+
+				showPicture();
+
+				window.addEventListener( 'resize', () => {
+
+					if ( fixed ) return;
+					renderer.setSize( window.innerWidth, window.innerHeight );
+					core.resize( size() );
+					showPicture();
+
+				} );
+
+				const cycle = ( list, now, by ) => list[ ( ( list.indexOf( now ) + by ) % list.length + list.length ) % list.length ];
+
+				window.addEventListener( 'keydown', event => {
+
+					if ( event.repeat ) return;
+
+					switch ( event.code ) {
+
+						case 'KeyF': view.toggleFly(); break;
+						case 'KeyV': viewIndex = ( viewIndex + 1 ) % Views.length; applyView( Views[ viewIndex ] ); view.adopt(); break;
+						case 'KeyZ': weather.transitionTo( cycle( WeatherPreset.All, weather.target, - 1 ) ); break;
+						case 'KeyX': weather.transitionTo( cycle( WeatherPreset.All, weather.target, 1 ) ); break;
+						case 'KeyL': drawLawn = ! drawLawn; break;
+						case 'KeyP': clock.paused = ! clock.paused; break;
+						case 'Minus': clock.timeScale = clock.timeScale * 0.5; break;
+						case 'Equal': clock.timeScale = clock.timeScale * 2; break;
+						case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': case 'Digit5':
+							lawn.transitionTo( LawnPreset.All[ Number( event.code.slice( 5 ) ) - 1 ] ); break;
+
+					}
+
+				} );
+
+				let last = performance.now(), frames = 0, titleTimer = 0, fps = 0;
+
+				const update = realSeconds => {
+
+					view.look.turn( turn * DegreesToRadians * realSeconds );
+					const asked = controls.read();
+
+					// On foot the wheel does nothing here (the original goes through the hand's slots with it); flying, it is the camera's speed.
+					if ( view.mode === CameraMode.Walk ) asked.speedSteps = 0;
+					view.update( asked, realSeconds );
+
+					if ( controls.isKeyPressed( 'KeyT' ) ) sun.advanceHours( TimeOfDayKeySpeed * realSeconds );
+					if ( controls.isKeyPressed( 'KeyG' ) ) sun.advanceHours( - TimeOfDayKeySpeed * realSeconds );
+					if ( controls.isKeyPressed( 'BracketRight' ) ) windStrength += WindKeySpeed * realSeconds;
+					if ( controls.isKeyPressed( 'BracketLeft' ) ) windStrength -= WindKeySpeed * realSeconds;
+					windStrength = Math.min( Math.max( windStrength, 0 ), MaxWindStrength );
+
+					// The sky runs on its own, faster clock; the grass sways in real time.
+					const skySeconds = clock.advance( realSeconds );
+					sun.advanceHours( skySeconds / 3600 );
+					weather.update( realSeconds, skySeconds );
+
+					const lawnSeconds = clock.paused ? 0 : realSeconds;
+					lawnTime += lawnSeconds;
+					lawn.update( realSeconds );
+					blowOverLawn( lawnSeconds );
+
+				};
+
+				renderer.setAnimationLoop( () => {
+
+					const now = performance.now();
+					const realSeconds = Math.min( ( now - last ) / 1000, 0.1 );
+					last = now;
+					update( realSeconds );
+
+					core.drawFrame( camera, sun, weather, clock.time, lawn.settings, wind, lawnTime, drawLawn );
+					renderer.render( quad, quad.camera );
+
+					frames ++;
+					titleTimer += realSeconds;
+					window.smartcore.frames ++;
+					if ( window.smartcore.frames === 1 ) performance.mark( 'smartcore:first-frame' );
+
+					// The first frames make the swatches of ground, one a frame, and the first of the far ground's pictures: then the picture is shown.
+					if ( ! loading.classList.contains( 'done' ) ) {
+
+						const made = window.smartcore.frames;
+						progress( 0.86 + 0.14 * Math.min( made / FirstFrames, 1 ) );
+						if ( made >= FirstFrames ) loading.classList.add( 'done' );
+
+					}
+
+					if ( titleTimer >= 0.5 ) {
+
+						fps = frames / titleTimer;
+						frames = 0;
+						titleTimer = 0;
+						const hours = Math.floor( sun.timeOfDay ), minutes = Math.floor( ( sun.timeOfDay - hours ) * 60 );
+						const at = camera.position;
+						status.textContent = `${ fps.toFixed( 0 ) } fps  |  ${ weather.target.name }  |  ${ drawLawn ? lawn.target.name : 'lawn off' }  |  ${ String( hours ).padStart( 2, '0' ) }:${ String( minutes ).padStart( 2, '0' ) }  |  ${ clock.paused ? 'paused' : 'x' + clock.timeScale }  |  ${ view.mode === CameraMode.Fly ? 'flying' : 'on foot' } at ${ at[ 0 ].toFixed( 0 ) } m east, ${ at[ 2 ].toFixed( 0 ) } m south, ${ at[ 1 ].toFixed( 1 ) } m up`
+							+ ( errors.length > 0 ? '\n' + errors.join( '\n' ) : '' );
+
+					}
+
+				} );
+
+				// For looking in from outside (tests, stills).
+				window.smartcore = { core, camera, sun, weather, lawn, wind, clock, land, view, errors, frames: 0 };
+
+			}
+
+		</script>
+	</body>
+</html>

@@ -1,0 +1,198 @@
+/**
+ * Draws one frame by putting the modules together (Rendering/Renderer.cs). Owns the scene the
+ * modules draw into; the modules only record their passes.
+ *
+ *  1. CloudSky draws the picture of the sky and works out the light on the ground.
+ *  2. LawnRenderer starts the scene: the land and the lawn in front of that picture, lit by that light.
+ *  3. PresentPass turns the scene into the picture.
+ *
+ * The modules do not know each other: this class hands the sky's images to the lawn, and the land
+ * round the camera to both the GPU and the lawn.
+ *
+ * (Of the original's renderer, what stands on level ground only is left out, as the original
+ * leaves it out on a land made from a seed: the street, the buildings, the worked earth and the
+ * tools; and the upscalers and the user interface.)
+ */
+
+import { SceneTargets, WantedFeatures } from '../engine/Gpu.js';
+import { LawnRenderer } from '../grass/LawnRenderer.js';
+import { CloudSky, RenderQuality } from '../sky/CloudSky.js';
+import { LandImages } from '../world/LandImages.js';
+import { LandForLawn } from './LandForLawn.js';
+import { PresentPass } from './PresentPass.js';
+
+/** The format of the picture: what the present pass writes is linear, and is kept encoded. */
+export const PictureFormat = 'rgba8unorm-srgb';
+
+export class Renderer {
+
+	/**
+	 * A device with what the port asks of it, where the adapter has it.
+	 *
+	 * @return {Promise<GPUDevice>}
+	 */
+	static async requestDevice() {
+
+		const adapter = await navigator.gpu?.requestAdapter( { powerPreference: 'high-performance' } );
+		if ( ! adapter ) throw new Error( 'WebGPU is not available here.' );
+
+		const limits = {};
+		for ( const name of [ 'maxTextureDimension2D', 'maxBufferSize', 'maxStorageBufferBindingSize', 'maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxStorageBuffersPerShaderStage' ] ) {
+
+			if ( adapter.limits[ name ] !== undefined ) limits[ name ] = adapter.limits[ name ];
+
+		}
+
+		limits.maxTextureDimension2D = Math.min( limits.maxTextureDimension2D, 16384 );
+
+		return adapter.requestDevice( {
+			requiredFeatures: WantedFeatures.filter( feature => adapter.features.has( feature ) ),
+			requiredLimits: limits,
+		} );
+
+	}
+
+	/**
+	 * @param {GPUDevice} device
+	 * @param {{width: number, height: number}} extent - The size of the picture.
+	 * @param {Object} [options]
+	 * @param {number} [options.samples=4] - Samples per pixel for anti-aliasing (WebGPU has 1 or 4; the original draws with 8).
+	 * @param {?LandAroundClient} [options.land] - The land round the camera, on a map made from a seed; null on the flat one.
+	 * @param {boolean} [options.farTiles=true]
+	 * @param {number} [options.farPictures] - How many pictures of the far ground are kept.
+	 * @param {number} [options.fullDetail=0]
+	 * @return {Promise<Renderer>}
+	 */
+	static async create( device, extent, options = {} ) {
+
+		const { samples = 4, land = null, farTiles = true, fullDetail = 0, farPictures, listBlades = true, bladeSlots } = options;
+		const renderer = new Renderer();
+		renderer.device = device;
+		renderer.samples = samples;
+		renderer._land = land;
+		renderer._scene = new SceneTargets( device, extent, samples );
+		renderer._sky = await CloudSky.create( device, extent );
+		performance.mark( 'smartcore:sky' );
+		renderer._landImages = land === null ? null : new LandImages( device, land );
+		const landHere = land === null ? null : new LandForLawn( land, renderer._landImages );
+
+		// The lawn grows on the land.
+		renderer._lawn = await LawnRenderer.create( device, samples, renderer._skyOverLawn(), {
+			land: landHere, fullDetail: fullDetail > 0, fullReach: fullDetail > 0 ? fullDetail : 300, farTiles, farPictures, listBlades, bladeSlots,
+		} );
+		performance.mark( 'smartcore:lawn' );
+		renderer._presentPass = await PresentPass.create( device, PictureFormat );
+		renderer._presentPass.setSource( renderer._scene.color, samples );
+		renderer._makePicture( extent );
+		return renderer;
+
+	}
+
+	_makePicture( extent ) {
+
+		this._picture?.destroy();
+
+		/** The picture: what the camera makes of the scene, for whoever puts it on screen. */
+		this._picture = this.device.createTexture( {
+			label: 'picture', size: [ extent.width, extent.height ], format: PictureFormat,
+			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+		} );
+		this._pictureView = this._picture.createView();
+
+	}
+
+	get picture() {
+
+		return this._picture;
+
+	}
+
+	get extent() {
+
+		return this._scene.extent;
+
+	}
+
+	/** True if the far ground is drawn into kept pictures, tile by tile (SmartGrass FarTiles). */
+	get farTiles() {
+
+		return this._lawn.drawsFarTiles;
+
+	}
+
+	set farTiles( value ) {
+
+		this._lawn.drawsFarTiles = value;
+
+	}
+
+	farTilesReport() {
+
+		return this._lawn.farTilesReport();
+
+	}
+
+	/** Makes the scene again at another size, and points everyone at it. */
+	resize( extent ) {
+
+		this._sky.resize( extent );
+		this._scene.resize( extent );
+		this._lawn.setSky( this._skyOverLawn() );
+		this._presentPass.setSource( this._scene.color, this.samples );
+		this._makePicture( extent );
+
+	}
+
+	/**
+	 * Renders one frame into the picture.
+	 *
+	 * @param {Camera} camera
+	 * @param {Sun} sun
+	 * @param {WeatherSystem} weather
+	 * @param {number} skyTime - Simulation time of the sky in seconds.
+	 * @param {LawnSettings} lawn
+	 * @param {Wind} wind
+	 * @param {number} lawnTime - Time in seconds that drives the trembling of the grass.
+	 * @param {boolean} drawLawn - False to show the sky alone.
+	 */
+	drawFrame( camera, sun, weather, skyTime, lawn, wind, lawnTime, drawLawn ) {
+
+		const device = this.device;
+
+		if ( this._land !== null ) {
+
+			// The land follows the camera; what has come into it goes to the GPU before anything is drawn.
+			this._land.update( { x: camera.position[ 0 ], y: camera.position[ 2 ] } );
+			this._landImages.update( this._land );
+
+		}
+
+		const encoder = device.createCommandEncoder( { label: 'frame' } );
+		this._sky.record( encoder, camera, sun, weather, skyTime, RenderQuality.Fast );
+
+		// In the first frames, one a frame: the swatches the far ground takes its look from.
+		const sky = this._skyOverLawn();
+		this._lawn.beginFrame();
+		this._lawn.bake( encoder, camera, sun, sky );
+
+		// The scene: the lawn starts it.
+		this._lawn.record( encoder, this._scene, camera, sun, lawn, wind, lawnTime, sky, drawLawn, false );
+
+		// Final image.
+		const pass = encoder.beginRenderPass( { label: 'present', colorAttachments: [ { view: this._pictureView, loadOp: 'clear', storeOp: 'store' } ] } );
+		this._presentPass.record( pass, camera, sun, this._sky.groundLight, drawLawn, 1 );
+		pass.end();
+
+		device.queue.submit( [ encoder.finish() ] );
+
+	}
+
+	/** What the lawn is told about the sky: its picture and the light it lets through. */
+	_skyOverLawn() {
+
+		const light = this._sky.groundLight;
+		return { image: this._sky.image, sunOnGround: light.sun, skyOnGround: light.sky, lightCentre: light.centre, lightSize: light.size, clearSky: this._sky.clearSky };
+
+	}
+
+}

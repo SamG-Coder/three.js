@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>Smart Core - sky test</title>
+		<meta charset="utf-8">
+		<style>
+			body { margin: 0; background: #111; color: #ccc; font: 12px monospace; }
+			canvas { display: block; max-width: 100vw; max-height: 100vh; }
+			#log { position: fixed; left: 0; top: 0; margin: 0; padding: 4px 6px; background: rgba( 0, 0, 0, 0.5 ); white-space: pre-wrap; }
+			#log.errors { color: #f66; }
+		</style>
+	</head>
+	<body>
+		<!--
+			The sky of the Smart Core port alone: CloudSky's picture, copied into a multisampled scene
+			and shown through PresentPass, as the original does with --no-lawn.
+
+			Parameters, as the original's command line (SmartCore --help):
+			  weather=clear|scattered|broken|overcast|towering   (default scattered)
+			  time=<hours>          local solar time (default 13.2)
+			  timescale=<x>         speed of the sky (default 10)
+			  paused                start paused
+			  advance=<seconds>     skip this much of the sky's time before the first frame
+			  yaw, pitch, fov       degrees (defaults 0, -12, 70)
+			  exposure=<x>          (default 0.3)
+			  eye-height=<m>        (default 1.6), east=<m>, south=<m>
+			  turn=<deg/s>          turn the camera steadily
+			  width, height         size of the picture in pixels (default 1600 x 900)
+			  samples=1|4           samples per pixel of the scene (default 4)
+			  frames=<n>            stop after n frames (default: run on; a --screenshot of the original takes its 20th)
+			  metering              the camera's last step as if a lawn were in view (PresentPass's lawnInView): it meters
+			                        the light on the ground and adds its veil, though no lawn is drawn
+			  hud=0                 no text over the picture
+		-->
+		<canvas id="view"></canvas>
+		<pre id="log">starting...</pre>
+		<script type="module">
+
+			import { Camera } from './jsm/smartcore/engine/Camera.js';
+			import { Sun } from './jsm/smartcore/engine/Sun.js';
+			import { SimulationClock } from './jsm/smartcore/engine/SimulationClock.js';
+			import { createGraphicsPipeline } from './jsm/smartcore/engine/Gpu.js';
+			import { createShaderModule, loadShader } from './jsm/smartcore/engine/Shaders.js';
+			import { CloudSky, RenderQuality } from './jsm/smartcore/sky/CloudSky.js';
+			import { WeatherPreset } from './jsm/smartcore/sky/clouds/WeatherPreset.js';
+			import { WeatherSystem } from './jsm/smartcore/sky/clouds/WeatherSystem.js';
+			import { PresentPass } from './jsm/smartcore/core/PresentPass.js';
+
+			const DegreesToRadians = Math.PI / 180;
+
+			const log = document.getElementById( 'log' );
+			const canvas = document.getElementById( 'view' );
+			const params = new URLSearchParams( location.search );
+			const number = ( name, fallback ) => params.has( name ) && params.get( name ) !== '' ? Number( params.get( name ) ) : fallback;
+			const flag = name => params.has( name ) && params.get( name ) !== '0' && params.get( name ) !== 'false';
+
+			const errors = [];
+			const state = { ready: false, frame: 0, done: false, errors };
+			window.skyTest = state;
+
+			function report( text ) {
+
+				log.className = errors.length > 0 ? 'errors' : '';
+				log.textContent = errors.length > 0 ? `${ errors.length } error(s):\n${ errors.slice( 0, 8 ).join( '\n' ) }\n${ text }` : text;
+				log.style.display = params.get( 'hud' ) === '0' && errors.length === 0 ? 'none' : '';
+
+			}
+
+			try {
+
+				await main();
+
+			} catch ( error ) {
+
+				errors.push( error.stack ?? String( error ) );
+				report( 'failed' );
+				throw error;
+
+			}
+
+			async function main() {
+
+				// ---- The device ----
+
+				const adapter = await navigator.gpu.requestAdapter( { powerPreference: 'high-performance' } );
+				const wanted = [ 'float32-filterable', 'texture-formats-tier1', 'texture-formats-tier2' ];
+				const device = await adapter.requestDevice( { requiredFeatures: wanted.filter( feature => adapter.features.has( feature ) ) } );
+
+				device.addEventListener( 'uncapturederror', event => {
+
+					errors.push( event.error.message );
+					console.error( 'WebGPU:', event.error.message );
+
+				} );
+				device.lost.then( info => errors.push( `device lost: ${ info.message }` ) );
+
+				// ---- What the command line would say ----
+
+				const width = number( 'width', 1600 );
+				const height = number( 'height', 900 );
+				const samples = number( 'samples', 4 );
+				const extent = { width, height };
+
+				const preset = WeatherPreset.find( params.get( 'weather' ) ?? 'Scattered' );
+				if ( preset === null ) throw new Error( `Unknown weather '${ params.get( 'weather' ) }': ${ WeatherPreset.All.map( p => p.name ).join( ', ' ) }.` );
+
+				// (Application.cs: the camera stands on the lawn, ViewPreset.Standing, exposure 0.3; the sky's time runs ten times faster than real.)
+				const camera = new Camera();
+				camera.exposure = number( 'exposure', 0.30 );
+				camera.position = [ number( 'east', 0 ), number( 'eye-height', 1.6 ), number( 'south', 0 ) ];
+				camera.yaw = number( 'yaw', 0 ) * DegreesToRadians;
+				camera.pitch = Math.min( Math.max( number( 'pitch', - 12 ), - 90 ), 90 ) * DegreesToRadians;
+				camera.fovY = Math.min( Math.max( number( 'fov', 70 ), 5 ), 140 ) * DegreesToRadians;
+
+				const sun = new Sun();
+				sun.timeOfDay = number( 'time', sun.timeOfDay );
+
+				const clock = new SimulationClock();
+				clock.timeScale = number( 'timescale', 10 );
+				clock.paused = flag( 'paused' );
+
+				const weather = new WeatherSystem( preset );
+				const advance = number( 'advance', 0 );
+				if ( advance > 0 ) weather.update( 0, advance );   // Wind and evolution are linear in time, so one big step equals many small ones.
+
+				const turn = number( 'turn', 0 );
+				const frameLimit = number( 'frames', 0 );
+				const metering = flag( 'metering' );
+
+				// ---- The sky, a scene to put it in, and the camera's last step ----
+
+				canvas.width = width;
+				canvas.height = height;
+				const context = canvas.getContext( 'webgpu' );
+				const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
+				const colourFormat = `${ canvasFormat }-srgb`;   // (the original draws into an sRGB swapchain)
+				context.configure( { device, format: canvasFormat, viewFormats: [ colourFormat ], alphaMode: 'opaque' } );
+
+				device.pushErrorScope( 'validation' );
+
+				const sky = await CloudSky.create( device, extent );
+				const present = await PresentPass.create( device, colourFormat );
+
+				const scene = device.createTexture( {
+					label: 'scene colour', size: [ width, height ], format: 'rgba16float', sampleCount: samples,
+					usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+				} );
+				const sceneView = scene.createView();
+				present.setSource( scene, samples );
+
+				// What the lawn's backdrop pass does where there is no ground: copies the sky's picture, pixel for pixel.
+				const backdropVertex = await createShaderModule( device, await loadShader( new URL( './jsm/smartcore/engine/shaders/fullscreen.vert.wgsl', location.href ) ), 'fullscreen.vert' );
+				const backdropFragment = await createShaderModule( device, /* wgsl */`
+					@group(0) @binding(0) var skyImage: texture_2d<f32>;
+					@fragment fn main(@builtin(position) gl_FragCoord: vec4f) -> @location(0) vec4f
+					{
+						return vec4f(textureLoad(skyImage, vec2i(gl_FragCoord.xy), 0).rgb, 1.0);
+					}`, 'backdrop' );
+				const backdropSetLayout = device.createBindGroupLayout( { entries: [ { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } } ] } );
+				const backdrop = createGraphicsPipeline( device, {
+					label: 'backdrop', layout: device.createPipelineLayout( { bindGroupLayouts: [ backdropSetLayout ] } ),
+					vertex: backdropVertex, fragment: backdropFragment, colorFormat: 'rgba16float', samples,
+				} );
+				const backdropSet = device.createBindGroup( { layout: backdropSetLayout, entries: [ { binding: 0, resource: sky.image.createView() } ] } );
+
+				const created = await device.popErrorScope();
+				if ( created !== null ) errors.push( created.message );
+
+				state.sky = sky;
+				state.device = device;
+				state.camera = camera;
+				state.sun = sun;
+				state.weather = weather;
+				state.clock = clock;
+				state.ready = true;
+
+				/**
+				 * The picture on the canvas, averaged over a grid of cells: for comparing with a still of the original.
+				 * Call it right after a frame is drawn (the canvas holds its picture only until it is shown): `sampleNow` does.
+				 */
+				const scratch = document.createElement( 'canvas' );
+				function sample( columns, rows ) {
+
+					scratch.width = width;
+					scratch.height = height;
+					const context2d = scratch.getContext( '2d', { willReadFrequently: true } );
+					context2d.drawImage( canvas, 0, 0 );
+					const pixels = context2d.getImageData( 0, 0, width, height ).data;
+					const cells = [];
+
+					for ( let row = 0; row < rows; row ++ ) {
+
+						for ( let column = 0; column < columns; column ++ ) {
+
+							const x0 = Math.floor( column * width / columns ), x1 = Math.floor( ( column + 1 ) * width / columns );
+							const y0 = Math.floor( row * height / rows ), y1 = Math.floor( ( row + 1 ) * height / rows );
+							let r = 0, g = 0, b = 0;
+
+							for ( let y = y0; y < y1; y ++ ) {
+
+								for ( let x = x0; x < x1; x ++ ) {
+
+									const at = ( y * width + x ) * 4;
+									r += pixels[ at ];
+									g += pixels[ at + 1 ];
+									b += pixels[ at + 2 ];
+
+								}
+
+							}
+
+							const count = ( x1 - x0 ) * ( y1 - y0 );
+							cells.push( Math.round( r / count ), Math.round( g / count ), Math.round( b / count ) );
+
+						}
+
+					}
+
+					return cells;
+
+				}
+
+				/** Draws a frame as things stand (no time passes) and returns `sample` of it. */
+				state.sampleNow = ( columns, rows ) => {
+
+					draw( 0 );
+					return sample( columns, rows );
+
+				};
+
+				/** The same, as bytes (r, g, b of each cell, row by row) in base64. */
+				state.sampleNowBase64 = ( columns, rows ) => btoa( String.fromCharCode( ...state.sampleNow( columns, rows ) ) );
+
+				// ---- Frames ----
+
+				let last = performance.now();
+				let shown = 0, shownSince = last, fps = 0;
+
+				function draw( realSeconds ) {
+
+					// (Application.Update: the sky runs on its own, faster clock.)
+					camera.yaw += turn * DegreesToRadians * realSeconds;
+					const skySeconds = clock.advance( realSeconds );
+					sun.advanceHours( skySeconds / 3600 );
+					weather.update( realSeconds, skySeconds );
+
+					const encoder = device.createCommandEncoder();
+					sky.record( encoder, camera, sun, weather, clock.time, RenderQuality.Fast );
+
+					let pass = encoder.beginRenderPass( { colorAttachments: [ { view: sceneView, loadOp: 'clear', storeOp: 'store', clearValue: [ 0, 0, 0, 0 ] } ] } );
+					pass.setPipeline( backdrop );
+					pass.setBindGroup( 0, backdropSet );
+					pass.draw( 3 );
+					pass.end();
+
+					const target = context.getCurrentTexture().createView( { format: colourFormat } );
+					pass = encoder.beginRenderPass( { colorAttachments: [ { view: target, loadOp: 'clear', storeOp: 'store' } ] } );
+					present.record( pass, camera, sun, sky.groundLight, metering, 1 );
+					pass.end();
+
+					device.queue.submit( [ encoder.finish() ] );
+					state.frame ++;
+
+				}
+
+				function frame( now ) {
+
+					const realSeconds = Math.min( ( now - last ) / 1000, 0.25 );
+					last = now;
+					draw( realSeconds );
+
+					shown ++;
+
+					if ( now - shownSince > 500 ) {
+
+						fps = shown * 1000 / ( now - shownSince );
+						shown = 0;
+						shownSince = now;
+
+					}
+
+					const hours = Math.floor( sun.timeOfDay ), minutes = Math.floor( ( sun.timeOfDay - hours ) * 60 );
+					const speed = clock.paused ? 'paused' : `x${ clock.timeScale }`;
+					report( `${ weather.target.name }  |  ${ String( hours ).padStart( 2, '0' ) }:${ String( minutes ).padStart( 2, '0' ) }  |  ${ speed }  |  ${ width }x${ height }, ${ samples } samples  |  frame ${ state.frame }  |  ${ fps.toFixed( 0 ) } fps` );
+
+					if ( frameLimit > 0 && state.frame >= frameLimit ) {
+
+						state.done = true;
+						return;
+
+					}
+
+					schedule();
+
+				}
+
+				// (A page that is not on show gets no animation frames, or few: a timer stands in, so that a still can be taken all the same.)
+				function schedule() {
+
+					let called = false;
+					const once = () => {
+
+						if ( called ) return;
+						called = true;
+						frame( performance.now() );
+
+					};
+
+					requestAnimationFrame( once );
+					setTimeout( once, 100 );
+
+				}
+
+				schedule();
+
+			}
+
+		</script>
+	</body>
+</html>

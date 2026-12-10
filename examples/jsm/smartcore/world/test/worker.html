@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Smart World - the land made in a worker</title>
+<style>
+	body { font: 13px/1.4 system-ui, sans-serif; margin: 16px; background: #14161a; color: #d8dade; }
+	canvas { image-rendering: pixelated; width: 512px; height: 512px; border: 1px solid #333; display: block; margin: 8px 0; }
+	pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!-- Serve the folder over http (module workers do not load from file:), open this page: the land
+     round a place to stand is made in LandAroundWorker.js and one of its squares drawn from the copy
+     this thread keeps. ?seed=7&level=9 -->
+<div>Square <input id="level" type="range" min="0" max="14" value="9"> <span id="which"></span></div>
+<canvas id="picture" width="256" height="256"></canvas>
+<pre id="log"></pre>
+<script type="module">
+import { LandAroundClient } from '../LandAroundClient.js';
+import { Side, spacingOf } from '../LandAround.js';
+import { GroundCover } from '../GroundCover.js';
+
+const asked = new URLSearchParams( location.search );
+const seed = Number( asked.get( 'seed' ) ?? 7 );
+const log = document.getElementById( 'log' ), slider = document.getElementById( 'level' );
+slider.value = asked.get( 'level' ) ?? 9;
+const say = line => { log.textContent += line + '\n'; };
+const began = performance.now(), since = () => ( ( performance.now() - began ) / 1000 ).toFixed( 2 ) + ' s';
+
+const worker = new Worker( new URL( '../LandAroundWorker.js', import.meta.url ), { type: 'module' } );
+worker.onerror = event => say( 'worker error: ' + event.message );
+let messages = 0, wholeAt = null;
+const land = new LandAroundClient( worker, { seed, onArrived( land ) { messages ++; if ( wholeAt === null && land.whole ) { wholeAt = since(); } draw(); } } );
+window.land = land;
+
+const context = document.getElementById( 'picture' ).getContext( '2d' ), image = context.createImageData( Side, Side );
+const sample = { ground: 0, depth: 0, cover: new Uint32Array( 4 ) };
+
+function draw() {
+
+	const level = Number( slider.value ), window_ = land.window( level );
+	document.getElementById( 'which' ).textContent = `${ level }: a sample every ${ spacingOf( level ).toFixed( 2 ) } m, ${ ( Side * spacingOf( level ) ).toFixed( 1 ) } m across` + ( window_[ 3 ] ? '' : ' (not here yet)' );
+	for ( let z = 0; z < Side; z ++ ) {
+
+		for ( let x = 0; x < Side; x ++ ) {
+
+			const held = land.trySampleAt( level, window_[ 0 ] + x, window_[ 1 ] + z, sample ), at = ( x + z * Side ) * 4;
+			const cover = GroundCover.unpack( sample.cover ), green = cover.grassCover / 255 * ( 0.3 + 0.7 * cover.grassLiving / 255 );
+			const light = held ? 0.45 + 0.55 * Math.min( Math.max( sample.ground / Math.max( land.highest, 1 ), 0 ), 1 ) : 0;
+			const wet = sample.depth > 0;
+			image.data[ at ] = 255 * light * ( wet ? 0.15 : 0.75 - 0.45 * green );
+			image.data[ at + 1 ] = 255 * light * ( wet ? 0.35 : 0.62 + 0.1 * green );
+			image.data[ at + 2 ] = 255 * light * ( wet ? 0.7 : 0.45 - 0.25 * green );
+			image.data[ at + 3 ] = 255;
+
+		}
+
+	}
+
+	context.putImageData( image, 0, 0 );
+
+}
+
+slider.oninput = draw;
+const start = await land.ready;
+say( `seed ${ seed }: standing at ${ start.x } m east, ${ start.y } m south (worker ready after ${ since() })` );
+await new Promise( resolve => { const look = () => ( land.idle ? resolve() : setTimeout( look, 20 ) ); look(); } );
+say( `the land is whole after ${ wholeAt } (${ messages } messages, ${ land.takeArrivals().length } blocks); highest ${ land.highest.toFixed( 2 ) } m` );
+say( `the ground at the start: ${ land.groundAt( start ).toFixed( 3 ) } m; to stand at: ${ land.heightAt( start ).toFixed( 3 ) } m` );
+say( 'windows: ' + Array.from( { length: land.levels }, ( _, level ) => `[${ Array.from( land.window( level ) ).join( ', ' ) }]` ).join( ' ' ) );
+
+// Walk a little, and say how the land keeps up.
+const from = performance.now();
+let moves = 0, behind = 0;
+await new Promise( resolve => {
+
+	const frame = () => {
+
+		const t = Math.min( ( performance.now() - from ) / 1000, 3 );
+		const at = { x: start.x + 5 * t, y: start.y + 2 * t };
+		land.update( at ); moves ++;
+		if ( ! land.trySample( at ) ) behind ++;
+		if ( t < 3 ) requestAnimationFrame( frame ); else resolve();
+
+	};
+
+	frame();
+
+} );
+await new Promise( resolve => { const look = () => ( land.idle ? resolve() : setTimeout( look, 20 ) ); look(); } );
+say( `walked 15 m east and 6 m south at 5.4 m/s over ${ moves } frames: ${ land.takeArrivals().length } blocks came in; frames with no square under the camera: ${ behind }` );
+say( 'windows: ' + Array.from( { length: 3 }, ( _, level ) => `[${ Array.from( land.window( level ) ).join( ', ' ) }]` ).join( ' ' ) + ' ...' );
+say( 'done' );
+draw();
+</script>
+</body>
+</html>

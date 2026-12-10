@@ -1,0 +1,358 @@
+// Everything behind the blades: the ground, water on it, and above the land the sky. Drawn as one
+// screen-covering triangle; each pixel follows its own view ray down to the ground - the plane
+// y = 0, or the land the lawn is handed (include/land.wgsl), which the ray steps over until it
+// passes under it. The ray gives the ground position exactly, which interpolating across polygons
+// would not, and at this scale a fraction of a millimetre shows.
+// The sky is not drawn here: it arrives as a finished picture (include/daylight.wgsl) and is
+// copied wherever the ground is not.
+
+#include "include/ground.wgsl"
+#include "include/paving.wgsl"
+#include "include/worked.wgsl"
+#include "include/far_tiles.wgsl"
+
+struct FragmentOutput
+{
+    @location(0) outColour: vec4f,
+    @builtin(frag_depth) fragDepth: f32,
+};
+
+// Distance (m) over which the air fades the lawn into the haze. What it fades into is the sky
+// picture's own idea of the ground at that pixel: far-off land seen through the same air.
+const HAZE_DISTANCE: f32 = 6000.0;
+
+// On land the far hills and mountains are seen through more air than the flat lawn ever is: on a
+// clear day a range 20 km off is still a range, bluer and paler, not the sky. (Judged, not measured.)
+// What they fade into is the sky without its clouds (daylight.wgsl, clearSkyIn): the clouds are behind them.
+const LAND_HAZE_DISTANCE: f32 = 16000.0;
+
+// ---- Following a ray over the land ----
+
+// How far a ray is followed (m); past that the land is lost in the haze.
+const FARTHEST: f32 = 40000.0;
+
+// A step goes at most this share of the ray's height above the land: little enough that a slope
+// as steep as 1.5 in 1 rising ahead of it is not stepped through.
+const STEP_SHARE: f32 = 0.4;
+
+// ... and at least this share of the way the ray has come, plus a little: far off, the land is
+// coarse, and an exact answer would cost many steps for nothing.
+const LEAST_STEP: f32 = 0.006;
+
+// The surface a ray meets: the ground, or water standing on it.
+fn surfaceAt(xz: vec2f) -> f32
+{
+    let land = landAt(xz);
+    return land.x + land.y;
+}
+
+// How far the plants on the far tiles may stand over the ground (m): a ray passing nearer than this
+// over a far ridge may meet them (FarTiles.TallestPlants).
+const FAR_PLANTS: f32 = 0.6;
+
+// How far along a ray (from 'eye', 'direction' of length 1) it first meets the land's surface; and,
+// past where the far tiles start, how near it passes over the land (m), and where.
+fn followRay(eye: vec3f, direction: vec3f, along: ptr<function, f32>, nearestAlong: ptr<function, f32>, nearestGap: ptr<function, f32>) -> bool
+{
+    let highest = frame.land.w + 1.0;
+    *along = 0.0;
+    *nearestAlong = 0.0;
+    *nearestGap = 1e9;
+    var gap = eye.y - surfaceAt(eye.xz);
+    if (gap < 0.0)
+    {
+        return false;   // the eye is under the land (in a hill, or under water): nothing to see
+    }
+
+    if (eye.y > highest)
+    {
+        // Above everything: nothing to meet until the ray is down to the highest ground.
+        if (direction.y >= 0.0)
+        {
+            return false;
+        }
+
+        *along = (eye.y - highest) / -direction.y;
+        let there = eye + direction * *along;
+        gap = there.y - surfaceAt(there.xz);
+    }
+
+    for (var n = 0; n < 512; n++)
+    {
+        let next = *along + max(gap * STEP_SHARE, LEAST_STEP * *along + 0.002);
+        let there = eye + direction * next;
+        let nextGap = there.y - surfaceAt(there.xz);
+        if (nextGap < 0.0)
+        {
+            // It has passed under between the last two steps: halve the difference until it is
+            // small, then take the straight line between the heights on either side.
+            var above = *along;
+            var below = next;
+            var gapAbove = gap;
+            var gapBelow = nextGap;
+            for (var k = 0; k < 10; k++)
+            {
+                let middle = 0.5 * (above + below);
+                let at = eye + direction * middle;
+                let g = at.y - surfaceAt(at.xz);
+                if (g < 0.0)
+                {
+                    below = middle;
+                    gapBelow = g;
+                }
+                else
+                {
+                    above = middle;
+                    gapAbove = g;
+                }
+            }
+
+            *along = above + (below - above) * gapAbove / max(gapAbove - gapBelow, 1e-9);
+            return true;
+        }
+
+        *along = next;
+        gap = nextGap;
+        if (gap < *nearestGap && *along >= frame.farTiles.x)
+        {
+            *nearestGap = gap;
+            *nearestAlong = *along;
+        }
+
+        if (*along > FARTHEST || (there.y > highest && direction.y >= 0.0))
+        {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+// ---- Water ----
+
+// How quickly water takes each colour out of the light that passes through it (1/m): red first.
+const WATER_ABSORBS: vec3f = vec3f(0.60, 0.30, 0.32);
+
+// The colour of the light the water itself scatters back (as a share of the light arriving): what a
+// deep lake looks like when nothing of its bed shows.
+const WATER_BODY: vec3f = vec3f(0.020, 0.026, 0.018);
+
+// How much darker the bed is than the same ground dry.
+const WET_BED: f32 = 0.45;
+
+// How rough its surface is: the power of the highlight the sun makes on it.
+const WATER_SMOOTH: f32 = 260.0;
+
+// The sky as the camera's picture shows it in a direction, where the picture reaches; otherwise
+// the light of the whole sky, which is near enough for a glance into water.
+fn skyInDirection(direction: vec3f, light: Daylight) -> vec3f
+{
+    let clip = frame.viewProjection * vec4f(frame.cameraPosition.xyz + direction * 1000.0, 1.0);
+    if (clip.w > 0.0 && direction.y > 0.0)
+    {
+        let uv = clip.xy / clip.w * 0.5 + 0.5;
+        let inside = min(uv, 1.0 - uv);
+        let shown = sstep(0.0, 0.08, min(inside.x, inside.y));
+        if (shown > 0.0)
+        {
+            return mix(light.sky, textureSampleLevel(skyImage, skyImageSampler, uv, 0.0).rgb, shown);
+        }
+    }
+
+    return light.sky;
+}
+
+// Light leaving a spot of the water's surface towards the camera.
+fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, cover: Cover) -> vec3f
+{
+    let xz = surface.xz;
+    let light = daylightAt(xz);
+    let toSun = frame.sunDirection.xyz;
+
+    // Ripples tilt the surface, more where the wind is stronger and less far off, where they are
+    // smaller than a pixel and only the average shows.
+    let drift = frame.windDrift.xy * 0.4;
+    let near = 1.0 - sstep(20.0, 300.0, viewDistance);
+    let ripple = (textureSampleLevel(noiseMap, noiseMapSampler, (xz + drift) / 3.1, 0.0).rg - 0.5)
+               + 0.6 * (textureSampleLevel(noiseMap, noiseMapSampler, (xz - 0.7 * drift) / 0.83 + 0.37, 0.0).ba - 0.5);
+    let wavy = (0.05 + 0.04 * frame.wind.z) * near;
+    let normal = normalize(vec3f(ripple.x * wavy, 1.0, ripple.y * wavy));
+
+    let looking = max(dot(-direction, normal), 0.02);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - looking, 5.0);
+    var mirrored = reflect(direction, normal);
+    mirrored.y = abs(mirrored.y);
+    let sky = skyInDirection(mirrored, light);
+
+    // What comes up out of it: its bed, through water that takes the red out first, and the light
+    // the water scatters back itself, more of it the deeper it is.
+    let bedAt = vec3f(xz.x, surface.y - depth, xz.y);
+    let bed = shadeGround(bedAt, viewDistance, looking, vec3f(0.0, 1.0, 0.0), cover) * WET_BED;
+    let through = exp(-WATER_ABSORBS * depth * (1.0 + 1.0 / looking));
+    let body = WATER_BODY * lightOnLevelGround(light) * (1.0 - through);
+    let under = bed * through + body;
+
+    // And the sun on its ripples.
+    let halfway = normalize(toSun - direction);
+    let glint = pow(max(dot(normal, halfway), 0.0), WATER_SMOOTH) * (WATER_SMOOTH + 2.0) / 8.0 / looking;
+    let sun = light.sun * glint * fresnel * step(0.0, toSun.y);
+
+    return mix(under, sky, fresnel) + sun;
+}
+
+@fragment
+fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> FragmentOutput
+{
+    var out: FragmentOutput;
+    let sky = textureLoad(skyImage, vec2i(fragCoord.xy), 0).rgb;
+
+    let ndc = inUv * 2.0 - 1.0;
+    var direction = normalize(
+        frame.cameraForward.xyz
+        + frame.cameraRight.xyz * (ndc.x * frame.cameraRight.w + frame.capture.y)
+        - frame.cameraUp.xyz * (ndc.y * frame.cameraUp.w - frame.capture.z));
+    let picture = frame.capture.x > 0.5;
+    var eye = frame.cameraPosition.xyz;
+    if (frame.bake.x > 0.5)
+    {
+        // A swatch: straight down, every ray parallel.
+        eye += frame.bake.y * (frame.cameraRight.xyz * ndc.x - frame.cameraUp.xyz * ndc.y);
+        direction = frame.cameraForward.xyz;
+    }
+
+    let lawnDrawn = frame.groundLight.w > 0.5;
+    var viewDistance: f32;
+    var nearestAlong = 0.0;
+    var nearestGap = 1e9;
+    var found: bool;
+    if (landShaped())
+    {
+        found = lawnDrawn && followRay(eye, direction, &viewDistance, &nearestAlong, &nearestGap);
+
+        // (A far tile's picture holds its tile and what stands in front of it: no further than its far distance.)
+        if (found && picture && viewDistance * dot(direction, frame.cameraForward.xyz) > frame.farTiles.x)
+        {
+            found = false;
+        }
+    }
+    else
+    {
+        found = lawnDrawn && direction.y < -1e-4 && eye.y > 0.0;
+        viewDistance = 0.0;
+        if (found)
+        {
+            viewDistance = -eye.y / direction.y;
+        }
+    }
+
+    // (How the ground moves from pixel to pixel, for the swatches' mip levels: worked out here, where
+    // every pixel of the screen is still taking part.)
+    let probe = eye + direction * select(1e4, viewDistance, found);
+    swatchDx = dpdx(probe.xz);
+    swatchDy = dpdy(probe.xz);
+
+    let farTiles = !picture && frame.farTiles.w > 0.0;
+    if (!found)
+    {
+        // Passing just over a far ridge, the ray may meet the plants standing on it, against the sky.
+        var plants: vec3f;
+        var t = nearestAlong;
+        var shown = 0.0;
+        if (farTiles && landShaped() && nearestGap < FAR_PLANTS)
+        {
+            shown = farGroundAt(eye, direction, false, &t, &plants);
+        }
+
+        if (shown > 0.0)
+        {
+            let clear = exp(-t / LAND_HAZE_DISTANCE);
+            out.outColour = vec4f(mix(sky, mix(clearSkyIn(direction), plants, clear), shown), 1.0);
+            let at = frame.viewProjection * vec4f(eye + direction * t, 1.0);
+            out.fragDepth = clamp(at.z / at.w, 0.0, 1.0);
+            return out;
+        }
+
+        out.outColour = vec4f(sky, 1.0);
+        out.fragDepth = 1.0;
+        return out;
+    }
+
+    var position = eye + direction * viewDistance;
+    var colour = vec3f(0.0);
+    let farTile = farTiles && viewDistance >= frame.farTiles.x;
+    if (landShaped())
+    {
+        let land = landAt(position.xz);
+        let cover = coverAt(position.xz);
+        if (land.y > 0.01)
+        {
+            colour = shadeWater(position, direction, viewDistance, land.y, cover);
+        }
+        else
+        {
+            let up = groundNormal(position.xz);
+            let steepness = max(dot(-direction, up), 0.02);
+            var t = viewDistance;
+            var shown = 0.0;
+            if (farTile)
+            {
+                shown = farGroundAt(eye, direction, true, &t, &colour);
+            }
+
+            if (shown < 1.0)
+            {
+                let own = shadeGround(position, viewDistance, steepness, up, cover);
+                colour = select(own, mix(own, colour, shown), shown > 0.0);
+            }
+
+            // (Where the ray meets the plants, in front of the ground.)
+            if (shown > 0.0)
+            {
+                viewDistance = t;
+                position = eye + direction * t;
+            }
+        }
+    }
+    else
+    {
+        position.y = 0.0;
+        let cover = settingsCover();
+        var t = viewDistance;
+        var shown = 0.0;
+        if (farTile)
+        {
+            shown = farGroundAt(eye, direction, true, &t, &colour);
+        }
+
+        if (shown < 1.0)
+        {
+            let own = shadeGround(position, viewDistance, -direction.y, vec3f(0.0, 1.0, 0.0), cover);
+            colour = select(own, mix(own, colour, shown), shown > 0.0);
+        }
+
+        if (shown > 0.0)
+        {
+            viewDistance = t;
+            position = eye + direction * t;
+        }
+    }
+
+    // (A far tile's picture is drawn without the air: it is put on where the picture is shown.)
+    let clear = select(exp(-viewDistance / select(HAZE_DISTANCE, LAND_HAZE_DISTANCE, landShaped())), 1.0, picture);
+    var air = sky;
+    if (landShaped())
+    {
+        air = clearSkyIn(direction);
+    }
+    out.outColour = vec4f(mix(air, colour, clear), 1.0);
+
+    // The blades are depth tested against the ground they stand on. On the paved strip the
+    // lawn's ground is drawn as far away as can be, so that whatever lies there - below the
+    // lawn's level, as a road is - is drawn over it; and where that leaves a sample uncovered,
+    // at an edge or beyond its far end, lawn shows and not a hole. The same where the ground has
+    // been worked: the earth there, in a hole or on a heap, is drawn by whoever keeps it.
+    let clip = frame.viewProjection * vec4f(position, 1.0);
+    let left = beyondPaving(position.xz) < 0.0 || groundIsWorked(position.xz);
+    out.fragDepth = select(clamp(clip.z / clip.w, 0.0, 1.0), 1.0, left);
+    return out;
+}

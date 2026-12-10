@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>Smart Core - shader check</title>
+		<meta charset="utf-8">
+	</head>
+	<body>
+		<!--
+			Compiles WGSL modules of the Smart Core port and lists what does not compile.
+			smartcore_shader_check.html?root=jsm/smartcore/grass/shaders&files=grass.vert.wgsl,grass.frag.wgsl
+			Add &source=1 to print the resolved source of the modules that fail (with line numbers).
+		-->
+		<pre id="out">checking...</pre>
+		<script type="module">
+
+			import { loadShader, reflectBindings } from './jsm/smartcore/engine/Shaders.js';
+
+			const out = document.getElementById( 'out' );
+			const params = new URLSearchParams( location.search );
+			const root = params.get( 'root' );
+			const files = ( params.get( 'files' ) ?? '' ).split( ',' ).filter( name => name );
+			const report = [];
+
+			try {
+
+				const adapter = await navigator.gpu.requestAdapter( { powerPreference: 'high-performance' } );
+				const device = await adapter.requestDevice( { requiredFeatures: [ ...adapter.features ].filter( feature => [ 'float32-filterable', 'texture-formats-tier1', 'texture-formats-tier2', 'depth-clip-control' ].includes( feature ) ) } );
+
+				for ( const file of files ) {
+
+					let code;
+
+					try {
+
+						code = await loadShader( new URL( `${ root }/${ file }`, location.href ) );
+
+					} catch ( error ) {
+
+						report.push( `FAIL ${ file }: ${ error.message }` );
+						continue;
+
+					}
+
+					const module = device.createShaderModule( { code, label: file } );
+					const info = await module.getCompilationInfo();
+					const errors = info.messages.filter( message => message.type === 'error' );
+					const lines = code.split( '\n' );
+
+					if ( errors.length === 0 ) {
+
+						const bindings = reflectBindings( code ).map( found => `${ found.group }/${ found.binding } ${ found.name }` ).join( ', ' );
+						report.push( `OK   ${ file } (${ lines.length } lines; bindings: ${ bindings })` );
+
+					} else {
+
+						report.push( `FAIL ${ file }: ${ errors.length } errors` );
+						for ( const error of errors.slice( 0, 20 ) ) report.push( `    line ${ error.lineNum }:${ error.linePos } ${ error.message }\n        ${ ( lines[ error.lineNum - 1 ] ?? '' ).trim() }` );
+						if ( params.get( 'source' ) ) report.push( lines.map( ( line, n ) => `${ String( n + 1 ).padStart( 5 ) }  ${ line }` ).join( '\n' ) );
+
+					}
+
+				}
+
+			} catch ( error ) {
+
+				report.push( `ERROR ${ error.message }` );
+
+			}
+
+			out.textContent = report.join( '\n' ) + '\nDONE';
+
+		</script>
+	</body>
+</html>
