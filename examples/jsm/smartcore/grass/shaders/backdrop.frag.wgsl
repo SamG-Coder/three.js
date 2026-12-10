@@ -224,8 +224,8 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
     let normal = normalize(vec3f(ripple.x * wavy, 1.0, ripple.y * wavy));
 
     let looking = max(dot(-direction, normal), 0.02);
-    // (Not in the original: a film of water a few centimetres deep, at the edge, mirrors little - the edge is not a line.)
-    let fresnel = (0.02 + 0.98 * pow(1.0 - looking, 5.0)) * sstep(0.0, 0.06, depth);
+    // (Not in the original: a film of water a centimetre deep, at the very edge, mirrors little - the edge is not a hard line. No wider: where a bank shelves gently, a wider one was a grey band along it.)
+    let fresnel = (0.02 + 0.98 * pow(1.0 - looking, 5.0)) * sstep(0.0, 0.012, depth);
     var mirrored = reflect(direction, normal);
     mirrored.y = abs(mirrored.y);
     var sky = skyInDirection(mirrored, light);
