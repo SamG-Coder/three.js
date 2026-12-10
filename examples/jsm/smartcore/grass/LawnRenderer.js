@@ -411,9 +411,18 @@ export class LawnRenderer {
 
 			if ( spent.blades >= far.budgetNow || drawn >= this._farUniforms.length ) break;
 
+			// (Not in the original, where every picture takes the screen's pixels for its detail: next to where
+			// the blades drawn every frame end, a picture is drawn in the detail those have there - which goes
+			// by distance alone - and only further out in what its size on the screen calls for. Otherwise the
+			// blades were thinner, or thicker, one side of that line than the other, and the lawn lighter or
+			// darker: a ring round the camera, the stronger the further the window's height is from 1125 pixels.)
+			const away = job.near / 0.9;
+			const reached = Math.min( Math.max( ( away - FarTilesModule.Start ) / ( 2 * FarTilesModule.Start ), 0 ), 1 );
+			job.detailScale = 1 + ( detailScale - 1 ) * reached * reached * ( 3 - 2 * reached );
+
 			GrassField.collectFarTile(
-				this._farListing, job.eye, job.viewProjection, detailScale, toSun, this._land, flatCover, job.regionMin, job.regionMax, job.span, paved, patches );
-			if ( ! this._drawFarTile( encoder, live, job, this._farListing, drawn, detailScale, toSun, time, spent ) ) break;
+				this._farListing, job.eye, job.viewProjection, job.detailScale, toSun, this._land, flatCover, job.regionMin, job.regionMax, job.span, paved, patches );
+			if ( ! this._drawFarTile( encoder, live, job, this._farListing, drawn, job.detailScale, toSun, time, spent ) ) break;
 
 			drawn ++;
 

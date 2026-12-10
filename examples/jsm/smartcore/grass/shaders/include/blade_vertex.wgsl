@@ -68,6 +68,14 @@ fn growBlade(slot: BladeSlot) -> Blade
         blade.present = 0.0;
     }
 
+    // (Not in the original.) Nor is anything drawn where water stands on the ground: the water's surface
+    // is drawn with the ground, behind everything, and what lay on its bed near the camera - stones, dead
+    // grass - showed on top of it, dry, as far as blades are drawn and no further: a ring in the water.
+    if (blade.present > 0.0 && landShaped() && landAt(blade.root.xz).y > 0.02)
+    {
+        blade.present = 0.0;
+    }
+
     // Nor where the ground has been worked and the lawn is gone: as the lawn goes, blade after blade.
     if (blade.present > 0.0 && frame.patching.y > 0.0)
     {

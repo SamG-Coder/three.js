@@ -249,7 +249,10 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
     // What comes up out of it: its bed, through water that takes the red out first, and the light
     // the water scatters back itself, more of it the deeper it is.
     let bedAt = vec3f(xz.x, surface.y - depth, xz.y);
-    let bed = shadeGround(bedAt, viewDistance, looking, vec3f(0.0, 1.0, 0.0), cover) * WET_BED;
+    // (Its bed is always shaded as the ground is from afar - not in the original, where near the camera
+    // it is shaded as the ground near is, every clod and blade's shadow on it: seen through rippled water
+    // that was a glitter of light and dark, and it stopped in a ring where the ground near stops.)
+    let bed = shadeGround(bedAt, max(viewDistance, frame.detail.y + 1.0), looking, vec3f(0.0, 1.0, 0.0), cover) * WET_BED;
     let through = exp(-WATER_ABSORBS * depth * (1.0 + 1.0 / looking));
     let body = WATER_BODY * lightOnLevelGround(light) * (1.0 - through);
     let under = bed * through + body;
