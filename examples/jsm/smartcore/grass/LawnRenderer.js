@@ -223,6 +223,14 @@ export class LawnRenderer {
 		await Promise.all( [ lawn._shadowPass.ready, lawn._scenePass.ready, lawn._farShadowPass.ready, lawn._farScenePass.ready, lawn._lists?.ready, lawn._reachPass.ready, lawn._landMetPass.ready ] );
 
 		lawn._sunHeld = [ 0, 0, 0 ];
+
+		/**
+		 * Which columns of the screen the scene holds, where it is drawn at half the screen's width: 1 the
+		 * even ones, 2 the odd, turn about; 0 where it is drawn at the screen's own width. Set before
+		 * `record`, with `screen` (the screen's size), by whoever weaves the frames together (core/Renderer.js).
+		 */
+		lawn.weave = 0;
+		lawn.screen = null;
 		lawn._farJobs = [];
 		lawn._farListing = new FarListing();
 
@@ -326,7 +334,8 @@ export class LawnRenderer {
 		// (No strips or patches of paving, no worked ground and nothing solid here: the land has no street, buildings or tools.)
 		const paved = [], patches = [];
 
-		const extent = targets.extent;
+		// (Where the scene is drawn at half the screen's width, it is the screen that says how wide the view is, and how large a pixel.)
+		const extent = this.weave > 0 && this.screen !== null ? this.screen : targets.extent;
 		const aspect = extent.width / extent.height;
 		const tanHalfFov = Math.tan( camera.fovY * 0.5 );
 		const viewProjection = camera.viewProjection( aspect );
@@ -382,7 +391,7 @@ export class LawnRenderer {
 			.set( 'windDrift', [ wind.drift[ 0 ], wind.drift[ 1 ], 0, 0 ] )
 
 			// The camera moved by a fraction of a pixel (for an upscaler): the backdrop's rays turned with it, as the projection is.
-			.set( 'capture', [ 0, - camera.jitter[ 0 ] * tanHalfFov * aspect, camera.jitter[ 1 ] * tanHalfFov, 0 ] )
+			.set( 'capture', [ 0, - camera.jitter[ 0 ] * tanHalfFov * aspect, camera.jitter[ 1 ] * tanHalfFov, this.weave ] )
 			.set( 'lawn', [ lawn.vitality, lawn.cover, lawn.patchiness, lawn.mapTile ] )
 			.set( 'growth', [ lawn.bladeLength, lawn.thatch, lawn.weeds, GrassLayer.Tufts.cellSize ] )
 			.set( 'detail', field.fullDetail

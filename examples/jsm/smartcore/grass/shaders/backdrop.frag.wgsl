@@ -245,7 +245,8 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
 fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> FragmentOutput
 {
     var out: FragmentOutput;
-    let sky = textureLoad(skyImage, vec2i(fragCoord.xy), 0).rgb;
+    let onScreen = screenCell(fragCoord.xy);
+    let sky = textureLoad(skyImage, min(onScreen, vec2i(textureDimensions(skyImage)) - 1), 0).rgb;
 
     let ndc = inUv * 2.0 - 1.0;
     var direction = normalize(
@@ -273,10 +274,10 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
         var met = 0.0;
         if (!picture && frame.bake.x < 0.5)
         {
-            from_ = textureLoad(reach, vec2i(fragCoord.xy) / REACH_BLOCK, 0).r;
+            from_ = textureLoad(reach, onScreen / REACH_BLOCK, 0).r;
 
             // (Just short of it: the triangles stand a little over the land, and are not quite its shape.)
-            let there = textureLoad(landMet, vec2i(fragCoord.xy), 0).r;
+            let there = textureLoad(landMet, min(onScreen, vec2i(textureDimensions(landMet)) - 1), 0).r;
             met = select(0.0, there * 0.9998 - 0.01, there > 0.0);
         }
 

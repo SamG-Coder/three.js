@@ -64,6 +64,7 @@ export class Renderer {
 	 * @param {number} [options.samples=4] - Samples per pixel for anti-aliasing (WebGPU has 1 or 4; the original draws with 8).
 	 * @param {?LandAroundClient} [options.land] - The land round the camera, on a map made from a seed; null on the flat one.
 	 * @param {boolean} [options.farTiles=true]
+	 * @param {boolean} [options.weave=true] - True to draw the scene at half the picture's width, every other column a frame, and weave the frames together where the picture is gathered over them (so only with `temporal`). Not in the original.
 	 * @param {boolean} [options.temporal=true] - True to gather the picture over the frames, the camera moved a fraction of a pixel each (TemporalPass): far ground does not sparkle and edges are smooth. Not in the original.
 	 * @param {number} [options.farPictures] - How many pictures of the far ground are kept.
 	 * @param {number} [options.fullDetail=0]
@@ -72,6 +73,12 @@ export class Renderer {
 	static async create( device, extent, options = {} ) {
 
 		const { samples = 4, land = null, farTiles = true, fullDetail = 0, listBlades = true, bladeSlots, relightFarTiles = true, temporal = true } = options;
+
+		// (Not in the original.) Woven, the scene is drawn at half the picture's width - every other column of
+		// it, the even ones in one frame and the odd in the next - and the frames are put together where the
+		// picture is gathered over them (TemporalPass): so only where it is, and the picture an even width.
+		const weave = options.weave !== false && temporal;
+		if ( weave ) extent = { width: Math.max( extent.width & ~ 1, 2 ), height: extent.height };
 
 		// (Not in the original.) How many far tiles' pictures are kept goes by the size of the picture: the
 		// far tiles are cut so that each is about as large on the screen, so a larger screen has more of
@@ -84,7 +91,10 @@ export class Renderer {
 		renderer.device = device;
 		renderer.samples = samples;
 		renderer._land = land;
-		renderer._scene = new SceneTargets( device, extent, samples );
+		renderer._weave = weave;
+		renderer._frames = 0;
+		renderer._extent = { width: extent.width, height: extent.height };
+		renderer._scene = new SceneTargets( device, renderer._sceneExtent(), samples );
 		renderer._sky = await CloudSky.create( device, extent );
 		performance.mark( 'smartcore:sky' );
 		renderer._landImages = land === null ? null : new LandImages( device, land );
@@ -113,11 +123,11 @@ export class Renderer {
 
 		/** The picture: what the camera makes of the scene, for whoever puts it on screen. */
 		this._picture = this.device.createTexture( {
-			label: 'picture', size: [ extent.width, extent.height ], format: PictureFormat, viewFormats: [ PictureViewFormat ],
+			label: 'picture', size: [ this._scene.extent.width, this._scene.extent.height ], format: PictureFormat, viewFormats: [ PictureViewFormat ],
 			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
 		} );
 		this._pictureView = this._picture.createView( { format: PictureViewFormat } );
-		this._temporal?.setSource( this._picture, this._scene.depth, this._pictureView );
+		this._temporal?.setSource( this._picture, this._scene.depth, this._pictureView, [ this._extent.width, this._extent.height ] );
 
 	}
 
@@ -136,7 +146,14 @@ export class Renderer {
 
 	get extent() {
 
-		return this._scene.extent;
+		return this._extent;
+
+	}
+
+	/** The size the scene is drawn at: the picture's, or half as wide where the frames are woven. */
+	_sceneExtent() {
+
+		return this._weave ? { width: this._extent.width / 2, height: this._extent.height } : this._extent;
 
 	}
 
@@ -169,8 +186,10 @@ export class Renderer {
 	/** Makes the scene again at another size, and points everyone at it. */
 	resize( extent ) {
 
+		if ( this._weave ) extent = { width: Math.max( extent.width & ~ 1, 2 ), height: extent.height };
+		this._extent = { width: extent.width, height: extent.height };
 		this._sky.resize( extent );
-		this._scene.resize( extent );
+		this._scene.resize( this._sceneExtent() );
 		this._lawn.setSky( this._skyOverLawn() );
 		this._presentPass.setSource( this._scene.color, this.samples );
 		this._makePicture( extent );
@@ -203,6 +222,17 @@ export class Renderer {
 
 		// (The camera moved a fraction of a pixel, a different one each frame, for the picture to be gathered over the frames.)
 		if ( this._temporal !== null ) camera.jitter = this._temporal.jitter();
+
+		if ( this._weave ) {
+
+			// The columns this frame holds, and the camera moved half a pixel of the picture to one side or
+			// the other, so that the scene's pixels - two of the picture's wide - have those columns in their middles.
+			const odd = this._frames ++ & 1;
+			this._lawn.weave = this._temporal.weave = 1 + odd;
+			this._lawn.screen = this._extent;
+			camera.jitter = [ camera.jitter[ 0 ] - 2 * ( odd - 0.5 ) / this._extent.width, camera.jitter[ 1 ] ];
+
+		}
 
 		const encoder = device.createCommandEncoder( { label: 'frame' } );
 		this._sky.record( encoder, camera, sun, weather, skyTime, RenderQuality.Fast );

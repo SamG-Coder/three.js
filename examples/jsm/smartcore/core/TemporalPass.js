@@ -63,6 +63,12 @@ export class TemporalPass {
 		pass._textures = [];
 		pass._samples = samples;
 
+		/**
+		 * Which columns each frame's picture holds, where it is half as wide as what is gathered: 1 the even
+		 * ones, 2 the odd; 0 where it is as wide. Set before `record`.
+		 */
+		pass.weave = 0;
+
 		// (With one sample a pixel, the scene's depth is a plain image.)
 		const source = samples > 1 ? code : code.replace( 'texture_depth_multisampled_2d', 'texture_depth_2d' );
 		pass._layout = createBindGroupLayout( device, 0, [ source ] );
@@ -80,10 +86,9 @@ export class TemporalPass {
 	 * @param {GPUTexture} picture - Each frame's picture, as the camera made it.
 	 * @param {GPUTexture} depth - The scene's depth.
 	 */
-	setSource( picture, depth, pictureView = picture.createView() ) {
+	setSource( picture, depth, pictureView = picture.createView(), size = [ picture.width, picture.height ] ) {
 
 		const layout = this._layout;
-		const size = [ picture.width, picture.height ];
 		for ( const texture of this._textures ) texture.destroy();
 
 		// What has been gathered, twice over - one is read while the other is written - and the result, for whoever shows it.
@@ -156,7 +161,7 @@ export class TemporalPass {
 		const data = this._data;
 		data.set( toWorld ?? viewProjection, 0 );
 		data.set( first ? viewProjection : multiply( createTranslation( [ position[ 0 ] - last.position[ 0 ], position[ 1 ] - last.position[ 1 ], position[ 2 ] - last.position[ 2 ] ] ), last.viewProjection ), 16 );
-		data.set( [ width, height, 1 / width, 1 / height, Share, first ? 1 : 0, this._samples, 0 ], 32 );
+		data.set( [ width, height, 1 / width, 1 / height, Share, first ? 1 : 0, this._samples, this.weave ], 32 );
 		this._block.write( data );
 
 		const from = this._at, to = 1 - from;

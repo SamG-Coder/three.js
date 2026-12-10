@@ -13,7 +13,8 @@ struct Temporal
     toLastClip: mat4x4f,     // the scene, so measured -> the last frame's clip space (without it)
     resolution: vec4f,       // xy = size in pixels, zw = 1 / size
     settings: vec4f,         // x = how much of this frame goes into the result, y = 1 if there is nothing gathered yet,
-                             // z = samples per pixel of the scene's depth
+                             // z = samples per pixel of the scene's depth, w = which columns this frame's picture holds
+                             // where it is half as wide as what is gathered (1 the even, 2 the odd); 0 where it is as wide
 };
 
 @group(0) @binding(0) var<uniform> temporal: Temporal;
@@ -50,7 +51,22 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
 {
     let pixel = vec2i(fragCoord.xy);
     let last = vec2i(temporal.resolution.xy) - 1;
-    let now = textureLoad(picture, pixel, 0).rgb;
+    // (Not in the original.) Where the frame's picture is half as wide as what is gathered, it holds
+    // every other column of it - the even ones in one frame, the odd in the next. A pixel of a column
+    // it holds is taken from it as it is; one of a column it does not is made up from what was gathered
+    // before - the frame before held it - and, for what it is taken for meanwhile, the two to either
+    // side of it.
+    let weave = i32(temporal.settings.w);
+    let sourceLast = vec2i(textureDimensions(picture)) - 1;
+    let from_ = min(select(pixel, vec2i(pixel.x >> 1u, pixel.y), weave > 0), sourceLast);
+    var now = textureLoad(picture, from_, 0).rgb;
+    if (weave > 0 && (pixel.x & 1) != weave - 1)
+    {
+        let left = clamp(vec2i((pixel.x - 1) >> 1u, pixel.y), vec2i(0), sourceLast);
+        let right = clamp(vec2i((pixel.x + 1) >> 1u, pixel.y), vec2i(0), sourceLast);
+        now = 0.5 * (textureLoad(picture, left, 0).rgb + textureLoad(picture, right, 0).rgb);
+    }
+
     if (temporal.settings.y > 0.5)
     {
         return both(now);
@@ -61,7 +77,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     let samples = i32(temporal.settings.z);
     for (var n = 0; n < 5; n++)
     {
-        let at = clamp(pixel + vec2i(select(0, select(-1, 1, n == 2), n == 1 || n == 2), select(0, select(-1, 1, n == 4), n == 3 || n == 4)), vec2i(0), last);
+        let at = clamp(from_ + vec2i(select(0, select(-1, 1, n == 2), n == 1 || n == 2), select(0, select(-1, 1, n == 4), n == 3 || n == 4)), vec2i(0), sourceLast);
         for (var s = 0; s < samples; s++)
         {
             depth = min(depth, textureLoad(sceneDepth, at, s));
@@ -91,7 +107,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     {
         for (var x = -1; x <= 1; x++)
         {
-            let c = toYCoCg(textureLoad(picture, clamp(pixel + vec2i(x, y), vec2i(0), last), 0).rgb);
+            let c = toYCoCg(textureLoad(picture, clamp(from_ + vec2i(x, y), vec2i(0), sourceLast), 0).rgb);
             mean += c;
             squares += c * c;
         }

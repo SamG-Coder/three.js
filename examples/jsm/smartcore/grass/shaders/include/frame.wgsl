@@ -78,3 +78,18 @@ fn distanceForDetail(distance: f32) -> f32
 {
     return select(distance, distance * frame.capture.w, frame.capture.x > 0.5);
 }
+
+// (Not in the original.) Where the scene is drawn at half the screen's width, each frame the
+// columns the last left out (frame.capture.w: 0 = at the screen's width; 1 or 2 = the even columns,
+// or the odd), this is the pixel of the screen that a pixel of the scene is: for whatever is read
+// from an image the size of the screen. Never a far tile's picture, nor a swatch.
+fn screenCell(fragCoord: vec2f) -> vec2i
+{
+    let cell = vec2i(fragCoord);
+    if (frame.capture.x < 0.5 && frame.bake.x < 0.5 && frame.capture.w > 0.5)
+    {
+        return vec2i(cell.x * 2 + i32(frame.capture.w) - 1, cell.y);
+    }
+
+    return cell;
+}

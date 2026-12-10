@@ -52,7 +52,7 @@
 			//
 			// Options, as the original's command line has them: ?seed=7&weather=broken&lawn=patchy&time=15
 			// &timescale=10&paused&fly&eye-height=30&east=0&south=0&yaw=90&pitch=-12&fov=70&exposure=0.3
-			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1
+			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1&no-weave
 
 			import * as THREE from 'three/webgpu';
 			import { texture, uv } from 'three/tsl';
@@ -205,7 +205,7 @@
 
 				let created = false;
 				const making = Renderer.create( device, size(), {
-					samples: options.samples, land, farTiles: ! params.has( 'no-far-tiles' ), farPictures: number( 'far-pictures' ) ?? undefined, listBlades: ! params.has( 'direct-blades' ), bladeSlots: number( 'blade-slots' ) ?? undefined, relightFarTiles: ! params.has( 'baked-far-light' ), fullDetail: number( 'full-detail' ) ?? 0, temporal: ! params.has( 'no-taa' ),
+					samples: options.samples, land, farTiles: ! params.has( 'no-far-tiles' ), farPictures: number( 'far-pictures' ) ?? undefined, listBlades: ! params.has( 'direct-blades' ), bladeSlots: number( 'blade-slots' ) ?? undefined, relightFarTiles: ! params.has( 'baked-far-light' ), fullDetail: number( 'full-detail' ) ?? 0, temporal: ! params.has( 'no-taa' ), weave: ! params.has( 'no-weave' ),
 				} ).then( made => {
 
 					created = true;
