@@ -60,12 +60,13 @@ export class LawnRenderer {
 	 * @param {number} [options.farPictures] - How many pictures of the far ground are kept (FarTiles.DefaultPictures; at most FarTiles.MostPictures).
 	 * @param {boolean} [options.listBlades=true] - False to draw every slot of every draw, as the original does, instead of listing the blades that are there first (BladeLists).
 	 * @param {number} [options.bladeSlots] - How many slots there is room to list in a frame (BladeLists.DefaultSlots); draws past that are drawn as the original draws them.
+	 * @param {boolean} [options.relightFarTiles=true] - False to keep in each far tile's picture the light of the moment it was drawn, as the original does, instead of putting the light there is on as it is shown (FarTiles.relit).
 	 * @param {boolean} [options.farTiles=true] - False to shade the far ground as it was before the far tiles: from what covers it, without drawing it.
 	 * @return {Promise<LawnRenderer>}
 	 */
 	static async create( device, samples, sky, options = {} ) {
 
-		const { shadeMap = null, land = null, fullDetail = false, fullReach = GrassFieldModule.FullDetailReach, farTiles = true, farPictures = FarTilesModule.DefaultPictures, listBlades = true, bladeSlots } = options;
+		const { shadeMap = null, land = null, fullDetail = false, fullReach = GrassFieldModule.FullDetailReach, farTiles = true, farPictures = FarTilesModule.DefaultPictures, listBlades = true, bladeSlots, relightFarTiles = true } = options;
 
 		if ( land !== null && land.levels > MostLandLevels ) throw new Error( `The lawn can be handed at most ${ MostLandLevels } squares of land.` );
 
@@ -126,7 +127,7 @@ export class LawnRenderer {
 		lawn._lawnMapPass = new LawnMapPass( device, frameLayout, lawn._noise, { code: codes[ 'lawn_map.comp' ], module: modules[ 'lawn_map.comp' ] } );
 		lawn._field = new GrassField( device, fullDetail, fullReach );
 		lawn._swatches = await GroundSwatches.create( device, samples );
-		lawn._far = await FarTiles.create( device, FarTilesModule.samplesFor( samples ), farPictures );
+		lawn._far = await FarTiles.create( device, FarTilesModule.samplesFor( samples ), farPictures, relightFarTiles );
 		lawn._farAllowed = ! fullDetail;
 		lawn._farOn = farTiles && lawn._farAllowed;
 
@@ -144,6 +145,7 @@ export class LawnRenderer {
 				{ binding: 7, resource: { buffer: lawn._far.list } },
 				{ binding: 8, resource: lawn._far.atlas.createView() }, { binding: 40, resource: samplers.linearClamp },
 				{ binding: 9, resource: lawn._far.depthAtlas.createView() }, { binding: 41, resource: samplers.nearestClamp },
+				{ binding: 10, resource: lawn._far.atlasSky.createView() },
 			];
 
 			// (Only what the shaders declare is in the layout: a texture that is only loaded has no sampler.)
@@ -174,6 +176,9 @@ export class LawnRenderer {
 		lawn._farField = new GrassField( device, false, GrassFieldModule.FullDetailReach, true );
 		lawn._farLawn = lawnGroup( lawn._farField );
 		lawn._farUniforms = Array.from( { length: FarTilesModule.MostPerFrame }, ( _, n ) => lawn._newBlock( `far tile frame ${ n }` ) );
+
+		// (Where the pictures are lit as they are shown, each is drawn a second time, under the sky's light alone: with a block of its own.)
+		lawn._farSkyUniforms = lawn._far.relit ? Array.from( { length: FarTilesModule.MostPerFrame }, ( _, n ) => lawn._newBlock( `far tile frame ${ n }, sky` ) ) : [];
 		lawn._farShadowPass = new ShadowPass( device, frameLayout, lawnLayout, shadowLayout, solidShade, modules[ 'grass_shadow.vert' ], FarTilesModule.ShadowMapSize, shadowGrown );
 		lawn._farScenePass = FarTilesModule.samplesFor( samples ) === samples
 			? lawn._scenePass
@@ -341,6 +346,9 @@ export class LawnRenderer {
 		uniforms.set( 'shade', [ 1 / SolidShadeMapSize, 2 * 60 / SolidShadeMapSize, 60, 0 ] );
 		uniforms.set( 'patching', [ patches.length, 0, 0, 0 ] );
 
+		// (Not in the original: the far tiles' pictures hold what the ground gives back of the sun's light and of the sky's, and are lit as they are shown.)
+		uniforms.set( 'bake', [ 0, 0, 0, this._far.relit ? 1 : 0 ] );
+
 		block.write( uniforms.f32 );
 		this._lawnMapPass.record( encoder, frameGroup );
 
@@ -417,6 +425,7 @@ export class LawnRenderer {
 	/** Records one far tile's picture from its tiles of lawn (worked out already): its shadows, its ground and blades; and puts it into the atlas. False if the frame's list is full. */
 	_drawFarTile( encoder, live, job, listing, drawn, detailScale, toSun, time, spent ) {
 
+		const farFades = this.farEverything ? Fades.None : Fades.GrassToTheEnd;
 		const lists = this._farField.placeFarTile( listing );
 		if ( lists === null ) return false;
 
@@ -438,20 +447,39 @@ export class LawnRenderer {
 
 			// Shadows from the picture's own map all through, as the lawn near has them.
 			.set( 'shadow', [ 1 / ShadowMapSize, 1e9, 2e9, 0 ] )
-			.set( 'detail', [ 1e9, 2e9, GrassLayer.Thatch.fadeStart, GrassLayer.Thatch.fadeEnd ] )
+			.set( 'detail', this.farEverything ? [ 1e9, 2e9, 1e9, 2e9 ] : [ 1e9, 2e9, GrassLayer.Thatch.fadeStart, GrassLayer.Thatch.fadeEnd ] )
 			.set( 'capture', [ 1, job.frustum[ 2 ], job.frustum[ 3 ], detailScale ] )
-			.set( 'farTiles', [ job.far, 0, 0, 0 ] );
+			.set( 'farTiles', [ job.far, 0, 0, 0 ] )
+
+			// (Not in the original: under a white sun alone, where the pictures are lit as they are shown.)
+			.set( 'bake', [ 0, 0, this._far.relit ? 1 : 0, 0 ] );
 		block.write( uniforms.f32 );
+
+		// A place in the atlas for it; with none to be had, it is not drawn.
+		const slot = this._far.place( job, toSun );
+		if ( slot < 0 ) return true;
 
 		if ( lists.shadows ) {
 
-			this._farShadowPass.record( encoder, frame, this._farLawn, this._farShadowPass.plan( this._push, lists.shadowCasters, Fades.GrassToTheEnd, shadow.texelSize, this._lists ), this._lists );
+			this._farShadowPass.record( encoder, frame, this._farLawn, this._farShadowPass.plan( this._push, lists.shadowCasters, farFades, shadow.texelSize, this._lists ), this._lists );
 
 		}
 
 		// (Its depth is kept: the picture is kept in three dimensions.)
-		this._farScenePass.record( encoder, frame, this._farLawn, this._farShadowPass.sampleGroup, this._sky, this._far.target, this._farScenePass.plan( this._push, lists.view, Fades.GrassToTheEnd, this._lists ), true, this._lists );
-		this._far.drawn( encoder, job, toSun );
+		const draws = this._farScenePass.plan( this._push, lists.view, farFades, this._lists );
+		this._farScenePass.record( encoder, frame, this._farLawn, this._farShadowPass.sampleGroup, this._sky, this._far.target, draws, true, this._lists );
+		this._far.store( encoder, slot, job );
+
+		if ( this._far.relit ) {
+
+			// The same again under a white sky alone: the same blades, already listed, and the same shadows.
+			const sky = this._farSkyUniforms[ drawn ];
+			sky.uniforms.copy( uniforms ).set( 'bake', [ 0, 0, 2, 0 ] );
+			sky.block.write( sky.uniforms.f32 );
+			this._farScenePass.record( encoder, sky, this._farLawn, this._farShadowPass.sampleGroup, this._sky, this._far.target, draws, true, this._lists, true );
+			this._far.store( encoder, slot, job, true );
+
+		}
 
 		return true;
 
@@ -480,6 +508,13 @@ export class LawnRenderer {
 		this._farDrawn = this._farFrames = this._farFilling = 0;
 		this._farCpu = 0;
 		return report;
+
+	}
+
+	/** True while the picture is still coming together: swatches of ground to make, or far tiles in view with no picture of their own yet. */
+	get settling() {
+
+		return ! this._swatches.ready || ( this._farOn && this._far.anyMissing );
 
 	}
 
@@ -572,7 +607,7 @@ export class LawnRenderer {
 	dispose() {
 
 		this._farShadowPass.dispose();
-		for ( const { block } of this._farUniforms ) block.dispose();
+		for ( const { block } of [ ...this._farUniforms, ...this._farSkyUniforms ] ) block.dispose();
 		this._farField.dispose();
 		this._far.dispose();
 		if ( this._bakeField !== null ) {

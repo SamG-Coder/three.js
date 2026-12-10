@@ -40,6 +40,16 @@ struct Daylight
 // 'xz' in metres.
 fn daylightAt(xz: vec2f) -> Daylight
 {
+    // (Not in the original.) A far tile's picture is kept for a long time, and the light changes under
+    // it - clouds pass, the sun reddens: so it is drawn twice, under a white sun alone and under a white
+    // sky alone, and the light there is at each spot is put on when it is shown (far_tiles.wgsl). What
+    // the ground gives back is in proportion to the light on it, so the two together are the same picture.
+    if (frame.capture.x > 0.5 && frame.bake.z > 0.5)
+    {
+        let sunAlone = frame.bake.z < 1.5;
+        return Daylight(select(vec3f(0.0), vec3f(1.0), sunAlone), select(vec3f(1.0), vec3f(0.0), sunAlone));
+    }
+
     let uv = (xz - frame.groundLight.xy) * frame.groundLight.z + 0.5;
     return Daylight(textureSampleLevel(sunOnGround, sunOnGroundSampler, uv, 0.0).rgb, textureSampleLevel(skyOnGround, skyOnGroundSampler, uv, 0.0).rgb);
 }

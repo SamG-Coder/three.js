@@ -20,6 +20,7 @@ import { CloudSky, RenderQuality } from '../sky/CloudSky.js';
 import { LandImages } from '../world/LandImages.js';
 import { LandForLawn } from './LandForLawn.js';
 import { PresentPass } from './PresentPass.js';
+import { TemporalPass } from './TemporalPass.js';
 
 /** The format of the picture: what the present pass writes is linear, and is kept encoded. */
 export const PictureFormat = 'rgba8unorm-srgb';
@@ -59,13 +60,14 @@ export class Renderer {
 	 * @param {number} [options.samples=4] - Samples per pixel for anti-aliasing (WebGPU has 1 or 4; the original draws with 8).
 	 * @param {?LandAroundClient} [options.land] - The land round the camera, on a map made from a seed; null on the flat one.
 	 * @param {boolean} [options.farTiles=true]
+	 * @param {boolean} [options.temporal=true] - True to gather the picture over the frames, the camera moved a fraction of a pixel each (TemporalPass): far ground does not sparkle and edges are smooth. Not in the original.
 	 * @param {number} [options.farPictures] - How many pictures of the far ground are kept.
 	 * @param {number} [options.fullDetail=0]
 	 * @return {Promise<Renderer>}
 	 */
 	static async create( device, extent, options = {} ) {
 
-		const { samples = 4, land = null, farTiles = true, fullDetail = 0, farPictures, listBlades = true, bladeSlots } = options;
+		const { samples = 4, land = null, farTiles = true, fullDetail = 0, farPictures, listBlades = true, bladeSlots, relightFarTiles = true, temporal = true } = options;
 		const renderer = new Renderer();
 		renderer.device = device;
 		renderer.samples = samples;
@@ -78,11 +80,12 @@ export class Renderer {
 
 		// The lawn grows on the land.
 		renderer._lawn = await LawnRenderer.create( device, samples, renderer._skyOverLawn(), {
-			land: landHere, fullDetail: fullDetail > 0, fullReach: fullDetail > 0 ? fullDetail : 300, farTiles, farPictures, listBlades, bladeSlots,
+			land: landHere, fullDetail: fullDetail > 0, fullReach: fullDetail > 0 ? fullDetail : 300, farTiles, farPictures, listBlades, bladeSlots, relightFarTiles,
 		} );
 		performance.mark( 'smartcore:lawn' );
 		renderer._presentPass = await PresentPass.create( device, PictureFormat );
 		renderer._presentPass.setSource( renderer._scene.color, samples );
+		renderer._temporal = temporal ? await TemporalPass.create( device, samples ) : null;
 		renderer._makePicture( extent );
 		return renderer;
 
@@ -98,12 +101,27 @@ export class Renderer {
 			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
 		} );
 		this._pictureView = this._picture.createView();
+		this._temporal?.setSource( this._picture, this._scene.depth );
 
 	}
 
 	get picture() {
 
-		return this._picture;
+		return this._temporal?.picture ?? this._picture;
+
+	}
+
+	/** True if the picture holds light as it is (it is gathered over the frames, in floating point); false if it is encoded for the screen (sRGB). */
+	get pictureIsLinear() {
+
+		return this._temporal !== null;
+
+	}
+
+	/** Forgets what the picture has gathered over the frames: after the camera is put somewhere else. */
+	resetPicture() {
+
+		this._temporal?.reset();
 
 	}
 
@@ -123,6 +141,13 @@ export class Renderer {
 	set farTiles( value ) {
 
 		this._lawn.drawsFarTiles = value;
+
+	}
+
+	/** True while the picture is still coming together: in the first frames, and for a moment after the camera is put somewhere else. */
+	get settling() {
+
+		return this._lawn.settling;
 
 	}
 
@@ -167,6 +192,9 @@ export class Renderer {
 
 		}
 
+		// (The camera moved a fraction of a pixel, a different one each frame, for the picture to be gathered over the frames.)
+		if ( this._temporal !== null ) camera.jitter = this._temporal.jitter();
+
 		const encoder = device.createCommandEncoder( { label: 'frame' } );
 		this._sky.record( encoder, camera, sun, weather, skyTime, RenderQuality.Fast );
 
@@ -176,12 +204,16 @@ export class Renderer {
 		this._lawn.bake( encoder, camera, sun, sky );
 
 		// The scene: the lawn starts it.
-		this._lawn.record( encoder, this._scene, camera, sun, lawn, wind, lawnTime, sky, drawLawn, false );
+		this._lawn.record( encoder, this._scene, camera, sun, lawn, wind, lawnTime, sky, drawLawn, this._temporal !== null );
+		camera.jitter = [ 0, 0 ];
 
 		// Final image.
 		const pass = encoder.beginRenderPass( { label: 'present', colorAttachments: [ { view: this._pictureView, loadOp: 'clear', storeOp: 'store' } ] } );
 		this._presentPass.record( pass, camera, sun, this._sky.groundLight, drawLawn, 1 );
 		pass.end();
+
+		// ... and that laid over what the frames before have gathered.
+		this._temporal?.record( encoder, camera );
 
 		device.queue.submit( [ encoder.finish() ] );
 

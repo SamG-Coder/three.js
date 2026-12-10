@@ -89,6 +89,13 @@ const MostNearer = 1.25;
 /** ... or once the sun has moved this far (radians). */
 const MostSunMove = 1 * Math.PI / 180;
 
+/**
+ * ... or this far where the pictures are drawn under a light of their own and lit as they are shown
+ * (`relit`): what is left to go out of date as the sun moves is which way the shadows fall, and
+ * far off that shows much later than the light itself changing does. (Not in the original.)
+ */
+const MostSunMoveRelit = 2.5 * Math.PI / 180;
+
 /** How long a picture takes to fade in over what was shown there before (s). */
 export const FadeSeconds = 0.4;
 
@@ -129,7 +136,19 @@ export const ShadowMapSize = 2048;
  */
 export function detailScale( pixel ) {
 
-	return Math.min( Math.max( pixel / ReferencePixel, 0.05 ), 4 );
+	return detailOverride ?? Math.min( Math.max( pixel / ReferencePixel, 0.05 ), 4 );
+
+}
+
+let detailOverride = null;
+
+/**
+ * Sets the share instead (the original's SMARTCORE_FAR_DETAIL): a small one, say 0.08, draws the
+ * far tiles in nearly full detail - a reference to measure them against. Slow to fill. Null: as usual.
+ */
+export function setDetailOverride( share ) {
+
+	detailOverride = share;
 
 }
 
@@ -313,9 +332,9 @@ export class FarTiles {
 	 * @param {number} samples - Samples per pixel a picture is drawn with (samplesFor).
 	 * @return {Promise<FarTiles>}
 	 */
-	static async create( device, samples, pictures = DefaultPictures ) {
+	static async create( device, samples, pictures = DefaultPictures, relit = true ) {
 
-		const far = new FarTiles( device, samples, pictures );
+		const far = new FarTiles( device, samples, pictures, relit );
 		const resolveCode = await loadShader( new URL( '../shaders/far_resolve.comp.wgsl', import.meta.url ) );
 		const compressCode = await loadShader( new URL( '../shaders/far_compress.comp.wgsl', import.meta.url ) );
 
@@ -355,9 +374,16 @@ export class FarTiles {
 
 	}
 
-	constructor( device, samples, pictures = DefaultPictures ) {
+	constructor( device, samples, pictures = DefaultPictures, relit = true ) {
 
 		this.device = device;
+
+		/**
+		 * True if each picture is drawn twice, under a white sun alone and under a white sky alone, and
+		 * the light there is is put on as it is shown: clouds passing and the sun's light changing then
+		 * leave no picture out of date. (Not in the original, which keeps the light of the moment a picture was drawn.)
+		 */
+		this.relit = relit;
 
 		/** True if the atlas is compressed. */
 		this.compressed = device.features.has( 'texture-compression-bc' );
@@ -398,6 +424,12 @@ export class FarTiles {
 			usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
 		} );
 
+		/** Where the pictures are lit as they are shown: what each gives back of the sky's light, beside what it gives back of the sun's in the first. */
+		this.atlasSky = ! relit ? this.atlas : device.createTexture( {
+			label: 'far atlas, sky', size: atlasSize, format: this.compressed ? 'bc6h-rgb-ufloat' : 'rgba16float',
+			usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+		} );
+
 		/** ... and how far off the first thing each of their pixels shows is, as a share of each one's near to far distance (16 bits). */
 		this.depthAtlas = device.createTexture( {
 			label: 'far depth atlas', size: atlasSize, format: 'r16unorm',
@@ -429,7 +461,7 @@ export class FarTiles {
 		this._written.fill( 0 );
 
 		// The resolve's and the compressor's constants, a block for each picture drawn in a frame.
-		this._push = new PushConstants( device, 2 * MostPerFrame + 2 );
+		this._push = new PushConstants( device, 4 * MostPerFrame + 4 );
 		this._constants = new Int32Array( 4 );
 		this._constantsF32 = new Float32Array( this._constants.buffer );
 
@@ -536,7 +568,7 @@ export class FarTiles {
 			const fromNow = [ middle[ 0 ] - eye[ 0 ], middle[ 1 ] - eye[ 1 ], middle[ 2 ] - eye[ 2 ] ];
 			const turn = angle( fromThen, fromNow ) / MostTurn;
 			const nearer = Math.abs( Math.log( distance / Math.max( Math.hypot( fromThen[ 0 ], fromThen[ 1 ], fromThen[ 2 ] ), 1e-3 ) ) ) / Math.log( MostNearer );
-			const sun = angle( picture.toSun, toSun ) / MostSunMove;
+			const sun = angle( picture.toSun, toSun ) / ( this.relit ? MostSunMoveRelit : MostSunMove );
 			const stale = Math.max( turn, Math.max( nearer, sun ) );
 			if ( stale > 1 && seen ) this._wanted.push( { key, order: - stale } );
 
@@ -692,15 +724,16 @@ export class FarTiles {
 	// ---- Keeping the pictures ----
 
 	/**
-	 * After a job's picture has been drawn into `target`: makes it one colour a pixel, compresses
-	 * it, and puts it into a place of its own in the atlas, to fade in over whatever its tile
-	 * showed before (its last picture keeps its place until then).
+	 * Before a job's picture is drawn: finds it a place of its own in the atlas, where it will fade
+	 * in over whatever its tile showed before (its last picture keeps its place until then).
+	 *
+	 * @return {number} The place, to hand to `store`; -1 if there is none to be had (the picture is then not drawn).
 	 */
-	drawn( encoder, job, toSun ) {
+	place( job, toSun ) {
 
 		const key = job.tile;
 		const slot = this._freeSlot();
-		if ( slot < 0 ) return;
+		if ( slot < 0 ) return - 1;
 
 		const picture = {
 			key, slot, eye: job.eye, forward: job.forward, near: job.near, far: job.far, toSun: [ ...toSun ],
@@ -720,7 +753,7 @@ export class FarTiles {
 		this._slotVersion[ slot ] ++;
 		this._inFade[ slot ] = 1;
 		this._fading.push( picture );
-		this._store( encoder, slot, job.near, job.far );
+		return slot;
 
 	}
 
@@ -788,15 +821,19 @@ export class FarTiles {
 	}
 
 	/**
-	 * Records putting the picture just drawn into its place in the atlases: averaged to one colour
-	 * a pixel, compressed, copied; and how far off each pixel's first thing is, copied beside it.
+	 * After a job's picture has been drawn into `target`: records putting it into its place in the
+	 * atlases - averaged to one colour a pixel, compressed, copied; and how far off each pixel's
+	 * first thing is, copied beside it.
+	 *
+	 * @param {number} slot - Its place, as `place` gave it.
+	 * @param {boolean} [sky=false] - True for the picture drawn under the sky's light alone (`relit`): it goes into the second atlas, and its depths, the same, are not kept again.
 	 */
-	_store( encoder, slot, near, far ) {
+	store( encoder, slot, job, sky = false ) {
 
 		this._constants[ 0 ] = PictureWidth;
 		this._constants[ 1 ] = PictureHeight;
-		this._constantsF32[ 2 ] = near;
-		this._constantsF32[ 3 ] = far;
+		this._constantsF32[ 2 ] = job.near;
+		this._constantsF32[ 3 ] = job.far;
 
 		let pass = encoder.beginComputePass( { label: 'far resolve' } );
 		pass.setPipeline( this._resolvePipeline );
@@ -806,9 +843,10 @@ export class FarTiles {
 
 		const origin = [ slot % this._columns * PictureWidth, Math.floor( slot / this._columns ) * PictureHeight ];
 		const extent = [ PictureWidth, PictureHeight ];
+		const atlas = sky ? this.atlasSky : this.atlas;
 
 		// The depths, beside it.
-		encoder.copyBufferToTexture( { buffer: this._depths, bytesPerRow: PictureWidth * 2, rowsPerImage: PictureHeight }, { texture: this.depthAtlas, origin }, extent );
+		if ( ! sky ) encoder.copyBufferToTexture( { buffer: this._depths, bytesPerRow: PictureWidth * 2, rowsPerImage: PictureHeight }, { texture: this.depthAtlas, origin }, extent );
 
 		if ( this.compressed ) {
 
@@ -824,11 +862,11 @@ export class FarTiles {
 			pass.end();
 
 			// ... and into the atlas - which the next picture's ground may look at as it is drawn.
-			encoder.copyBufferToTexture( { buffer: this._blocks, bytesPerRow: PictureWidth / 4 * 16, rowsPerImage: PictureHeight / 4 }, { texture: this.atlas, origin }, extent );
+			encoder.copyBufferToTexture( { buffer: this._blocks, bytesPerRow: PictureWidth / 4 * 16, rowsPerImage: PictureHeight / 4 }, { texture: atlas, origin }, extent );
 
 		} else {
 
-			encoder.copyTextureToTexture( { texture: this._flat }, { texture: this.atlas, origin }, extent );
+			encoder.copyTextureToTexture( { texture: this._flat }, { texture: atlas, origin }, extent );
 
 		}
 
@@ -953,6 +991,7 @@ export class FarTiles {
 		this.list.destroy();
 		this._drawn.dispose();
 		this.depthAtlas.destroy();
+		if ( this.relit ) this.atlasSky.destroy();
 		this.atlas.destroy();
 
 	}

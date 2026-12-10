@@ -55,6 +55,9 @@ struct FrameUniforms
 
     flatCover: vec4u,          // what covers level ground, packed (land.wgsl): the lawn's settings, or the kind a swatch is made of
     bake: vec4f,               // x = 1 while a swatch is drawn (straight down, without perspective), y = half the side of the square (m)
+                             // (Not in the original: z = while a far tile's picture is drawn, which light it is drawn under - 1 a white sun
+                             // alone, 2 a white sky alone, 0 the light there is; w = 1 if the pictures shown were drawn so, and the
+                             // light is put on as they are shown. daylight.wgsl, far_tiles.wgsl.)
 
     // The far tiles (Rendering/FarTiles.cs, far_tiles.wgsl)
     capture: vec4f,            // while a far tile's picture is drawn: x = 1, yz = how far off the middle of the view its middle is,

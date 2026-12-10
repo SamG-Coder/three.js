@@ -202,10 +202,12 @@ export class ScenePass {
 	 * @param {SceneTargets} targets - The scene to start: cleared, and left for others to add to.
 	 * @param {Array<Object>} draws - As `plan` gave them.
 	 * @param {boolean} othersFollow - True if something else is drawn into the scene after the lawn, and needs its depth.
+	 * @param {?BladeLists} [lists]
+	 * @param {boolean} [listed=false] - True if these draws' blades have been listed already this frame: by an earlier pass of the same draws.
 	 */
-	record( encoder, frame, lawnGroup, shadowGroup, skyGroup, targets, draws, othersFollow, lists = null ) {
+	record( encoder, frame, lawnGroup, shadowGroup, skyGroup, targets, draws, othersFollow, lists = null, listed = false ) {
 
-		lists?.grow( encoder, frame.growGroup, lawnGroup, draws );
+		if ( ! listed ) lists?.grow( encoder, frame.growGroup, lawnGroup, draws );
 
 		const pass = beginScene( encoder, targets.colorView, targets.depthView, true, othersFollow, 'lawn scene' );
 		pass.setBindGroup( 0, frame.group, [ 0 ] );

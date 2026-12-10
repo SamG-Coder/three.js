@@ -147,6 +147,12 @@ const WATER_SMOOTH: f32 = 260.0;
 // the light of the whole sky, which is near enough for a glance into water.
 fn skyInDirection(direction: vec3f, light: Daylight) -> vec3f
 {
+    // (In a far tile's picture drawn under a light of its own, the sky's picture is no part of that light.)
+    if (frame.capture.x > 0.5 && frame.bake.z > 0.5)
+    {
+        return light.sky;
+    }
+
     let clip = frame.viewProjection * vec4f(frame.cameraPosition.xyz + direction * 1000.0, 1.0);
     if (clip.w > 0.0 && direction.y > 0.0)
     {

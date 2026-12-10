@@ -1,4 +1,5 @@
 #include "frame.wgsl"
+#include "daylight.wgsl"
 
 // The far ground, as the lawn's own passes drew it (Rendering/FarTiles.cs): past a distance the
 // ground is cut into square tiles, larger the further off, and each is drawn - every blade on it, lit
@@ -39,13 +40,31 @@ struct FarTileList
 
 @group(1) @binding(8) var farAtlas: texture_2d<f32>;
 
+// (Not in the original.) Where the pictures were drawn under a light of their own (frame.bake.w): the
+// first atlas holds what each pixel gives back of a white sun, and this one what it gives back of a
+// white sky; the light there is at the spot is put on as they are shown.
+@group(1) @binding(10) var farAtlasSky: texture_2d<f32>;
+
+// A texel of a picture, under a light.
+fn farTexel(at: vec2i, light: Daylight) -> vec3f
+{
+    let sun = textureLoad(farAtlas, at, 0).rgb;
+    if (frame.bake.w < 0.5)
+    {
+        return sun;   // exactly the light the lawn's own shaders worked out for it, as they drew the picture
+    }
+
+    return sun * light.sun + textureLoad(farAtlasSky, at, 0).rgb * light.sky;
+}
+
 // How far off the first thing each pixel of the pictures shows is, as a share of its picture's near
 // to far distance; 1 where it shows nothing.
 @group(1) @binding(9) var farDepth: texture_2d<f32>;
 
 // The colour a picture shows at a point of it: from the texels round it that show something, so that
 // at an edge - a ridge against the sky - nothing of the sky behind comes in.
-fn farColourAt(picture: FarPicture, uv: vec2f) -> vec3f
+// 'light': the daylight at the spot shown (daylight.wgsl).
+fn farColourAt(picture: FarPicture, uv: vec2f, light: Daylight) -> vec3f
 {
     let size = vec2f(textureDimensions(farAtlas));
     let texel = (picture.place.xy + uv * picture.place.zw) * size - 0.5;
@@ -59,7 +78,7 @@ fn farColourAt(picture: FarPicture, uv: vec2f) -> vec3f
         let weight = select(1.0 - part.x, part.x, (n & 1) == 1) * select(1.0 - part.y, part.y, (n >> 1u) == 1);
         if (textureLoad(farDepth, at, 0).r < 0.9999 && weight > 0.0)
         {
-            sum += textureLoad(farAtlas, at, 0).rgb * weight;
+            sum += farTexel(at, light) * weight;
             weights += weight;
         }
     }
@@ -69,14 +88,14 @@ fn farColourAt(picture: FarPicture, uv: vec2f) -> vec3f
         return sum / weights;
     }
 
-    return textureLoad(farAtlas, vec2i(texel + 0.5), 0).rgb;
+    return farTexel(vec2i(texel + 0.5), light);
 }
 
 // The colour a picture shows at a point (projected into it, as its camera saw it).
-fn farPictureAt(picture: FarPicture, seen: vec3f) -> vec3f
+fn farPictureAt(picture: FarPicture, seen: vec3f, light: Daylight) -> vec3f
 {
     let clip = picture.viewProjection * vec4f(seen, 1.0);
-    return farColourAt(picture, clamp(clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5, vec2f(0.0), vec2f(1.0)));
+    return farColourAt(picture, clamp(clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5, vec2f(0.0), vec2f(1.0)), light);
 }
 
 // How far along a picture's view (m) the first thing it shows at a point of it lies; -1 if nothing.
@@ -168,7 +187,6 @@ fn farGroundAt(eye: vec3f, direction: vec3f, onGround: bool, t: ptr<function, f3
             continue;
         }
 
-        // Exactly the light the lawn's own shaders worked out for it, as they drew the picture.
         var met = *t;
         var uv: vec2f;
         if (!farMeet(picture, eye, direction, onGround, &met, &uv))
@@ -178,7 +196,8 @@ fn farGroundAt(eye: vec3f, direction: vec3f, onGround: bool, t: ptr<function, f3
 
         *t = met;
         seen = eye + direction * *t;
-        *colour = farColourAt(picture, uv);
+        let light = daylightAt(seen.xz);
+        *colour = farColourAt(picture, uv, light);
         var shown = 1.0;
 
         // Fading in over what was there: the picture before it of that quarter of the tile, if it holds
@@ -195,7 +214,7 @@ fn farGroundAt(eye: vec3f, direction: vec3f, onGround: bool, t: ptr<function, f3
                 let square = farTileOf(before);
                 if (before.tile.x >= 0 && all(seen.xz >= square.xy) && all(seen.xz < square.xy + square.z))
                 {
-                    *colour = mix(farPictureAt(before, seen), *colour, fade);
+                    *colour = mix(farPictureAt(before, seen, light), *colour, fade);
                     held = true;
                 }
             }
