@@ -10,6 +10,11 @@
 #include "include/paving.wgsl"
 #include "include/worked.wgsl"
 #include "include/far_tiles.wgsl"
+#include "include/follow_ray.wgsl"
+
+// (Not in the original.) How far each block of REACH_BLOCK pixels each way can follow its rays before any
+// of them comes near the land (reach.frag.wgsl): where a pixel's own ray starts stepping from.
+@group(3) @binding(4) var reach: texture_2d<f32>;
 
 struct FragmentOutput
 {
@@ -25,108 +30,6 @@ const HAZE_DISTANCE: f32 = 6000.0;
 // clear day a range 20 km off is still a range, bluer and paler, not the sky. (Judged, not measured.)
 // What they fade into is the sky without its clouds (daylight.wgsl, clearSkyIn): the clouds are behind them.
 const LAND_HAZE_DISTANCE: f32 = 16000.0;
-
-// ---- Following a ray over the land ----
-
-// How far a ray is followed (m); past that the land is lost in the haze.
-const FARTHEST: f32 = 40000.0;
-
-// A step goes at most this share of the ray's height above the land: little enough that a slope
-// as steep as 1.5 in 1 rising ahead of it is not stepped through.
-const STEP_SHARE: f32 = 0.4;
-
-// ... and at least this share of the way the ray has come, plus a little: far off, the land is
-// coarse, and an exact answer would cost many steps for nothing.
-const LEAST_STEP: f32 = 0.006;
-
-// The surface a ray meets: the ground, or water standing on it.
-fn surfaceAt(xz: vec2f) -> f32
-{
-    let land = landAt(xz);
-    return land.x + land.y;
-}
-
-// How far the plants on the far tiles may stand over the ground (m): a ray passing nearer than this
-// over a far ridge may meet them (FarTiles.TallestPlants).
-const FAR_PLANTS: f32 = 0.6;
-
-// How far along a ray (from 'eye', 'direction' of length 1) it first meets the land's surface; and,
-// past where the far tiles start, how near it passes over the land (m), and where.
-fn followRay(eye: vec3f, direction: vec3f, along: ptr<function, f32>, nearestAlong: ptr<function, f32>, nearestGap: ptr<function, f32>) -> bool
-{
-    let highest = frame.land.w + 1.0;
-    *along = 0.0;
-    *nearestAlong = 0.0;
-    *nearestGap = 1e9;
-    var gap = eye.y - surfaceAt(eye.xz);
-    if (gap < 0.0)
-    {
-        return false;   // the eye is under the land (in a hill, or under water): nothing to see
-    }
-
-    if (eye.y > highest)
-    {
-        // Above everything: nothing to meet until the ray is down to the highest ground.
-        if (direction.y >= 0.0)
-        {
-            return false;
-        }
-
-        *along = (eye.y - highest) / -direction.y;
-        let there = eye + direction * *along;
-        gap = there.y - surfaceAt(there.xz);
-    }
-
-    for (var n = 0; n < 512; n++)
-    {
-        let next = *along + max(gap * STEP_SHARE, LEAST_STEP * *along + 0.002);
-        let there = eye + direction * next;
-        let nextGap = there.y - surfaceAt(there.xz);
-        if (nextGap < 0.0)
-        {
-            // It has passed under between the last two steps: halve the difference until it is
-            // small, then take the straight line between the heights on either side.
-            var above = *along;
-            var below = next;
-            var gapAbove = gap;
-            var gapBelow = nextGap;
-            for (var k = 0; k < 10; k++)
-            {
-                let middle = 0.5 * (above + below);
-                let at = eye + direction * middle;
-                let g = at.y - surfaceAt(at.xz);
-                if (g < 0.0)
-                {
-                    below = middle;
-                    gapBelow = g;
-                }
-                else
-                {
-                    above = middle;
-                    gapAbove = g;
-                }
-            }
-
-            *along = above + (below - above) * gapAbove / max(gapAbove - gapBelow, 1e-9);
-            return true;
-        }
-
-        *along = next;
-        gap = nextGap;
-        if (gap < *nearestGap && *along >= frame.farTiles.x)
-        {
-            *nearestGap = gap;
-            *nearestAlong = *along;
-        }
-
-        if (*along > FARTHEST || (there.y > highest && direction.y >= 0.0))
-        {
-            return false;
-        }
-    }
-
-    return false;
-}
 
 // ---- Water ----
 
@@ -292,7 +195,14 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     var found: bool;
     if (landShaped())
     {
-        found = lawnDrawn && followRay(eye, direction, &viewDistance, &nearestAlong, &nearestGap);
+        // (Only the frame's own view has its reach worked out: not a far tile's picture, nor a swatch.)
+        var from_ = 0.0;
+        if (!picture && frame.bake.x < 0.5)
+        {
+            from_ = textureLoad(reach, vec2i(fragCoord.xy) / REACH_BLOCK, 0).r;
+        }
+
+        found = lawnDrawn && followRay(eye, direction, from_, &viewDistance, &nearestAlong, &nearestGap);
 
         // (A far tile's picture holds its tile and what stands in front of it: no further than its far distance.)
         if (found && picture && viewDistance * dot(direction, frame.cameraForward.xyz) > frame.farTiles.x)

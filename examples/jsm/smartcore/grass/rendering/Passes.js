@@ -183,6 +183,92 @@ export class ShadowPass {
 }
 
 /**
+ * Works out, for each block of the screen's pixels, how far their rays are clear of the land
+ * (shaders/reach.frag.wgsl): a small image the backdrop reads, so that each of its pixels follows
+ * its ray from there and not from the eye. (Not in the original.)
+ */
+export class ReachPass {
+
+	/**
+	 * @param {GPUDevice} device
+	 * @param {Array<GPUBindGroupLayout>} layouts - Frame and lawn.
+	 * @param {GPUShaderModule} vertex - The screen-covering triangle.
+	 * @param {GPUShaderModule} fragment
+	 */
+	constructor( device, layouts, vertex, fragment ) {
+
+		this._device = device;
+		this._pipeline = null;
+		this._image = null;
+		this._view = null;
+		this._width = 0;
+		this._height = 0;
+
+		/** Resolves once the pass's pipeline is made. */
+		this.ready = createGraphicsPipelineAsync( device, {
+			label: 'reach', layout: device.createPipelineLayout( { bindGroupLayouts: layouts } ), vertex, fragment, colorFormat: ReachPass.Format,
+		} ).then( made => {
+
+			this._pipeline = made;
+
+		} );
+		this.resize( { width: 1, height: 1 } );
+
+	}
+
+	/** The image: one pixel to a block of the screen's, how far (m) in its red. */
+	get view() {
+
+		return this._view;
+
+	}
+
+	/**
+	 * Makes the image fit a screen of that size.
+	 *
+	 * @return {boolean} True if it was made anew: whoever binds it must bind it again.
+	 */
+	resize( extent ) {
+
+		const width = Math.ceil( extent.width / ReachPass.Block ), height = Math.ceil( extent.height / ReachPass.Block );
+		if ( width === this._width && height === this._height ) return false;
+
+		// (The image before is left to go by itself: the frame being recorded may have used it already.)
+		this._width = width;
+		this._height = height;
+		this._image = this._device.createTexture( {
+			label: 'reach', size: [ width, height ], format: ReachPass.Format,
+			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+		} );
+		this._view = this._image.createView();
+		return true;
+
+	}
+
+	record( encoder, frame, lawnGroup ) {
+
+		const pass = encoder.beginRenderPass( { label: 'reach', colorAttachments: [ { view: this._view, loadOp: 'clear', storeOp: 'store', clearValue: [ 0, 0, 0, 0 ] } ] } );
+		pass.setBindGroup( 0, frame.group, [ 0 ] );
+		pass.setBindGroup( 1, lawnGroup );
+		pass.setPipeline( this._pipeline );
+		pass.draw( 3, 1, 0, 0 );
+		pass.end();
+
+	}
+
+	dispose() {
+
+		this._image.destroy();
+
+	}
+
+}
+
+/** The pixels each way in a block (REACH_BLOCK in include/follow_ray.wgsl), and the image's format. */
+ReachPass.Block = 8;
+ReachPass.Format = 'r32float';
+
+/**
  * Draws the backdrop (one triangle: each pixel follows its own ray to the ground, or shows the
  * sky's picture where there is none), then the blades in view, into a multisampled floating-point
  * image. Blades thinner than a pixel are faded by alpha to coverage.
