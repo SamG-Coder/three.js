@@ -16,6 +16,10 @@
 // of them comes near the land (reach.frag.wgsl): where a pixel's own ray starts stepping from.
 @group(3) @binding(4) var reach: texture_2d<f32>;
 
+// (Not in the original.) How far off each pixel's ray meets the land drawn as triangles
+// (land_met.vert.wgsl), 0 where it meets none: where the ray starts stepping from, if it can.
+@group(3) @binding(5) var landMet: texture_2d<f32>;
+
 struct FragmentOutput
 {
     @location(0) outColour: vec4f,
@@ -266,12 +270,17 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     {
         // (Only the frame's own view has its reach worked out: not a far tile's picture, nor a swatch.)
         var from_ = 0.0;
+        var met = 0.0;
         if (!picture && frame.bake.x < 0.5)
         {
             from_ = textureLoad(reach, vec2i(fragCoord.xy) / REACH_BLOCK, 0).r;
+
+            // (Just short of it: the triangles stand a little over the land, and are not quite its shape.)
+            let there = textureLoad(landMet, vec2i(fragCoord.xy), 0).r;
+            met = select(0.0, there * 0.9998 - 0.01, there > 0.0);
         }
 
-        found = lawnDrawn && followRay(eye, direction, from_, &viewDistance, &nearestAlong, &nearestGap);
+        found = lawnDrawn && followRay(eye, direction, from_, met, &viewDistance, &nearestAlong, &nearestGap);
 
         // (A far tile's picture holds its tile and what stands in front of it: no further than its far distance.)
         if (found && picture && viewDistance * dot(direction, frame.cameraForward.xyz) > frame.farTiles.x)

@@ -202,6 +202,125 @@ export class ShadowPass {
 }
 
 /**
+ * Draws the land as triangles to find, for every pixel, how far off its ray meets it
+ * (shaders/land_met.vert.wgsl): an image the backdrop reads, so that each of its pixels starts
+ * following its ray where the land is, and not from the eye. (Not in the original.)
+ */
+export class LandMetPass {
+
+	/**
+	 * @param {GPUDevice} device
+	 * @param {Array<GPUBindGroupLayout>} layouts - Frame and lawn.
+	 * @param {GPUShaderModule} vertex
+	 * @param {GPUShaderModule} fragment
+	 * @param {number} side - Samples along a side of each of the land's squares.
+	 */
+	constructor( device, layouts, vertex, fragment, side ) {
+
+		this._device = device;
+		this._pipeline = null;
+		this._image = null;
+		this._view = null;
+		this._depth = null;
+		this._depthView = null;
+		this._width = 0;
+		this._height = 0;
+
+		// Two triangles between every four samples of a square; a corner's number says which sample it is.
+		const across = side - 1;
+		const indices = new Uint32Array( across * across * 6 );
+		for ( let z = 0, at = 0; z < across; z ++ ) {
+
+			for ( let x = 0; x < across; x ++ ) {
+
+				const corner = z * side + x;
+				indices[ at ++ ] = corner; indices[ at ++ ] = corner + 1; indices[ at ++ ] = corner + side;
+				indices[ at ++ ] = corner + 1; indices[ at ++ ] = corner + side + 1; indices[ at ++ ] = corner + side;
+
+			}
+
+		}
+
+		this._count = indices.length;
+		this._indices = device.createBuffer( { label: 'land met, corners', size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST } );
+		device.queue.writeBuffer( this._indices, 0, indices );
+
+		/** Resolves once the pass's pipeline is made. */
+		this.ready = createGraphicsPipelineAsync( device, {
+			label: 'land met', layout: device.createPipelineLayout( { bindGroupLayouts: layouts } ), vertex, fragment,
+			colorFormat: LandMetPass.Format, depthFormat: 'depth32float',
+		} ).then( made => {
+
+			this._pipeline = made;
+
+		} );
+		this.resize( { width: 1, height: 1 } );
+
+	}
+
+	/** The image: for each pixel of the screen, how far off (m) the land is in its red; 0 where there is none. */
+	get view() {
+
+		return this._view;
+
+	}
+
+	/**
+	 * Makes the image the size of the screen.
+	 *
+	 * @return {boolean} True if it was made anew: whoever binds it must bind it again.
+	 */
+	resize( extent ) {
+
+		if ( extent.width === this._width && extent.height === this._height ) return false;
+
+		// (The images before are left to go by themselves: the frame being recorded may have used them already.)
+		this._width = extent.width;
+		this._height = extent.height;
+		const size = [ extent.width, extent.height ];
+		this._image = this._device.createTexture( { label: 'land met', size, format: LandMetPass.Format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING } );
+		this._view = this._image.createView();
+		this._depth = this._device.createTexture( { label: 'land met, depth', size, format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT } );
+		this._depthView = this._depth.createView();
+		return true;
+
+	}
+
+	/**
+	 * @param {number} levels - How many squares the land has.
+	 */
+	record( encoder, frame, lawnGroup, levels ) {
+
+		const pass = encoder.beginRenderPass( {
+			label: 'land met',
+			colorAttachments: [ { view: this._view, loadOp: 'clear', storeOp: 'store', clearValue: [ 0, 0, 0, 0 ] } ],
+			depthStencilAttachment: { view: this._depthView, depthLoadOp: 'clear', depthStoreOp: 'discard', depthClearValue: 1 },
+		} );
+		pass.setBindGroup( 0, frame.group, [ 0 ] );
+		pass.setBindGroup( 1, lawnGroup );
+		pass.setPipeline( this._pipeline );
+		pass.setIndexBuffer( this._indices, 'uint32' );
+
+		// (A square to an instance: the shader is told which by the instance's number.)
+		if ( levels > 0 ) pass.drawIndexed( this._count, levels );
+
+		pass.end();
+
+	}
+
+	dispose() {
+
+		this._indices.destroy();
+		this._image.destroy();
+		this._depth.destroy();
+
+	}
+
+}
+
+LandMetPass.Format = 'r32float';
+
+/**
  * Works out, for each block of the screen's pixels, how far their rays are clear of the land
  * (shaders/reach.frag.wgsl): a small image the backdrop reads, so that each of its pixels follows
  * its ray from there and not from the eye. (Not in the original.)

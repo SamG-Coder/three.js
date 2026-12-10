@@ -36,7 +36,7 @@ import { FarListing, GrassField } from './rendering/GrassField.js';
 import { Fades, farInstances, GrassLayer } from './rendering/GrassLayer.js';
 import * as Swatches from './rendering/GroundSwatches.js';
 import { GroundSwatches } from './rendering/GroundSwatches.js';
-import { LawnMapPass, ReachPass, ScenePass, ShadowPass } from './rendering/Passes.js';
+import { LandMetPass, LawnMapPass, ReachPass, ScenePass, ShadowPass } from './rendering/Passes.js';
 import * as SunShadow from './rendering/SunShadow.js';
 
 const NoiseSize = 1024;
@@ -107,7 +107,7 @@ export class LawnRenderer {
 
 		// The shaders.
 		const listing = listBlades;
-		const names = [ 'backdrop.frag', 'reach.frag', 'grass.vert', 'grass.frag', 'grass_shadow.vert', 'lawn_map.comp', 'noise.comp' ];
+		const names = [ 'backdrop.frag', 'reach.frag', 'land_met.vert', 'land_met.frag', 'grass.vert', 'grass.frag', 'grass_shadow.vert', 'lawn_map.comp', 'noise.comp' ];
 		if ( listing ) names.push( 'grass_grown.vert', 'grass_shadow_grown.vert' );
 		const codes = {};
 		await Promise.all( names.map( async name => codes[ name ] = await loadShader( shaderUrl( name ) ) ) );
@@ -126,6 +126,7 @@ export class LawnRenderer {
 		const shadowLayout = createBindGroupLayout( device, 2, drawing );
 		const skyLayout = lawn._skyLayout = createBindGroupLayout( device, 3, drawing, {
 			4: { texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },   // how far each block's rays are clear: read texel by texel
+			5: { texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },   // how far off each pixel's ray meets the land: the same
 		} );
 
 		lawn._push = new PushConstants( device );
@@ -176,6 +177,7 @@ export class LawnRenderer {
 
 		lawn._skyDeclared = new Set( lawn._declared( skyLayout, drawing, 3 ) );
 		lawn._reachPass = new ReachPass( device, [ frameLayout, lawnLayout ], modules[ 'fullscreen.vert' ], modules[ 'reach.frag' ] );
+		lawn._landMetPass = new LandMetPass( device, [ frameLayout, lawnLayout ], modules[ 'land_met.vert' ], modules[ 'land_met.frag' ], land === null ? 256 : land.side );
 		lawn.setSky( sky );
 
 		// (Not in the original, which always draws with several samples a pixel.) With one sample a blade
@@ -218,7 +220,7 @@ export class LawnRenderer {
 			? lawn._scenePass
 			: new ScenePass( device, sceneLayouts, sceneShaders, PictureSamples );
 		// (Every pipeline is made in the background, side by side: wait for them all.)
-		await Promise.all( [ lawn._shadowPass.ready, lawn._scenePass.ready, lawn._farShadowPass.ready, lawn._farScenePass.ready, lawn._lists?.ready, lawn._reachPass.ready ] );
+		await Promise.all( [ lawn._shadowPass.ready, lawn._scenePass.ready, lawn._farShadowPass.ready, lawn._farScenePass.ready, lawn._lists?.ready, lawn._reachPass.ready, lawn._landMetPass.ready ] );
 
 		lawn._sunHeld = [ 0, 0, 0 ];
 		lawn._farJobs = [];
@@ -289,6 +291,7 @@ export class LawnRenderer {
 			{ binding: 2, resource: sky.skyOnGround.createView() }, { binding: 34, resource: samplers.linearClamp },
 			{ binding: 3, resource: sky.clearSky.createView() }, { binding: 35, resource: samplers.linearRepeatUClampV },
 			{ binding: 4, resource: this._reachPass.view },
+			{ binding: 5, resource: this._landMetPass.view },
 		];
 		this._sky = this.device.createBindGroup( { label: 'sky over lawn', layout: this._skyLayout, entries: entries.filter( entry => this._skyDeclared.has( entry.binding ) ) } );
 
@@ -425,8 +428,10 @@ export class LawnRenderer {
 		}
 
 		this._shadowPass.record( encoder, frame, this._lawn, shadowDraws, this._lists );
-		if ( this._reachPass.resize( extent ) ) this.setSky( this._skyOver );
+		const resized = this._reachPass.resize( extent );
+		if ( this._landMetPass.resize( extent ) || resized ) this.setSky( this._skyOver );
 		this._reachPass.record( encoder, frame, this._lawn );
+		this._landMetPass.record( encoder, frame, this._lawn, this._land === null ? 0 : this._land.levels );
 		this._scenePass.record( encoder, frame, this._lawn, this._shadowPass.sampleGroup, this._sky, targets, sceneDraws, othersFollow, this._lists );
 		this._push.upload();
 		this._lists?.upload();
@@ -691,6 +696,7 @@ export class LawnRenderer {
 		this._swatches.dispose();
 		this._shadowPass.dispose();
 		this._reachPass.dispose();
+		this._landMetPass.dispose();
 		this._field.dispose();
 		this._lawnMapPass.dispose();
 		this._noise.destroy();

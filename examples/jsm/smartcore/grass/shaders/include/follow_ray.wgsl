@@ -25,7 +25,7 @@ const FAR_PLANTS: f32 = 0.6;
 // How far along a ray (from 'eye', 'direction' of length 1) it first meets the land's surface; and,
 // ('from_' is how far it is known to be clear of the land - safeReach, below - or 0)
 // past where the far tiles start, how near it passes over the land (m), and where.
-fn followRay(eye: vec3f, direction: vec3f, from_: f32, along: ptr<function, f32>, nearestAlong: ptr<function, f32>, nearestGap: ptr<function, f32>) -> bool
+fn followRay(eye: vec3f, direction: vec3f, from_: f32, met: f32, along: ptr<function, f32>, nearestAlong: ptr<function, f32>, nearestGap: ptr<function, f32>) -> bool
 {
     let highest = frame.land.w + 1.0;
     *along = 0.0;
@@ -64,6 +64,19 @@ fn followRay(eye: vec3f, direction: vec3f, from_: f32, along: ptr<function, f32>
         if (gapThere >= 0.0)
         {
             *along = from_;
+            gap = gapThere;
+        }
+    }
+
+    // (Not in the original.) And where the land has been drawn as triangles (land_met.vert.wgsl), the
+    // ray starts just short of where that says it is - again only if it is over the land there.
+    if (met > *along)
+    {
+        let there = eye + direction * met;
+        let gapThere = there.y - surfaceAt(there.xz);
+        if (gapThere >= 0.0)
+        {
+            *along = met;
             gap = gapThere;
         }
     }
