@@ -317,7 +317,10 @@ export class LawnRenderer {
 			.set( 'timing', [ time, field.fullDetail ? 1 : 0, 2 * tanHalfFov / extent.height, swatchesReady ? 1 : 0 ] )
 			.set3( 'sunDirection', toSun, 0 )
 			.set( 'groundLight', [ sky.lightCentre[ 0 ], sky.lightCentre[ 1 ], 1 / sky.lightSize, drawLawn ? 1 : 0 ] )
-			.set( 'shadow', field.fullDetail
+			// (Not in the original, where the blades' shadows always fade out over the last two metres: with
+			// the far tiles on, the blades go on to where the tiles take over, which have shadows of their own,
+			// and blades without any between the two stood out as a lighter ring round the camera.)
+			.set( 'shadow', field.fullDetail || this._farOn
 				? [ 1 / SunShadow.MapSize, 1e9, 2e9, 0 ]
 				: [ 1 / SunShadow.MapSize, GrassFieldModule.ShadowFadeStart, GrassFieldModule.ShadowEnd, 0 ] )
 			.set( 'wind', [ wind.direction[ 0 ], wind.direction[ 1 ], wind.speed, wind.gustiness ] )
@@ -362,7 +365,9 @@ export class LawnRenderer {
 		if ( this._farOn && drawLawn ) {
 
 			this._drawFarTiles( encoder, uniforms, camera, toSun, paved, patches, flatCover, time );
-			uniforms.set( 'farTiles', [ FarTilesModule.Start, FarTilesModule.Smallest, FarTilesModule.Sizes, this._far.anyShown ? FarTilesModule.Farthest : 0 ] );
+			// (Shown from a little nearer than where the blades end - not in the original, which shows them from just there: the blades
+			// end tile by tile, a tile's width this side or that of it, and the ground between showed as a broken line.)
+			uniforms.set( 'farTiles', [ FarTilesModule.Start - 0.6, FarTilesModule.Smallest, FarTilesModule.Sizes, this._far.anyShown ? FarTilesModule.Farthest : 0 ] );
 			block.write( uniforms.f32 );
 
 		}
