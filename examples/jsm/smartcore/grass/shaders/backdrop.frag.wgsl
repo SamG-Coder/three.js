@@ -131,17 +131,56 @@ fn followRay(eye: vec3f, direction: vec3f, along: ptr<function, f32>, nearestAlo
 // ---- Water ----
 
 // How quickly water takes each colour out of the light that passes through it (1/m): red first.
-const WATER_ABSORBS: vec3f = vec3f(0.60, 0.30, 0.32);
+const WATER_ABSORBS: vec3f = vec3f(0.48, 0.14, 0.10);   // (the original: 0.60, 0.30, 0.32 - which leaves deep water grey rather than blue-green)
 
 // The colour of the light the water itself scatters back (as a share of the light arriving): what a
 // deep lake looks like when nothing of its bed shows.
-const WATER_BODY: vec3f = vec3f(0.020, 0.026, 0.018);
+const WATER_BODY: vec3f = vec3f(0.010, 0.028, 0.032);   // (the original: 0.020, 0.026, 0.018)
 
 // How much darker the bed is than the same ground dry.
 const WET_BED: f32 = 0.45;
 
 // How rough its surface is: the power of the highlight the sun makes on it.
 const WATER_SMOOTH: f32 = 260.0;
+
+// (Not in the original, which takes the light of the whole sky for it: one grey for every direction.)
+// The sky in a direction the camera's picture does not reach: the blue of the sky that way, without
+// its clouds, and the light of the whole sky for what the clouds add.
+fn skyOutOfPicture(direction: vec3f, light: Daylight) -> vec3f
+{
+    return mix(light.sky, clearSkyIn(direction), 0.6);
+}
+
+// (Not in the original, whose water mirrors the sky alone.) Where a ray leaving the water meets the
+// land again - a bank, a hill across a lake: how far along it (m). A coarser search than the one
+// for the picture itself: a mirror image in rippled water need not be exact.
+fn mirroredLand(from_: vec3f, direction: vec3f, along: ptr<function, f32>) -> bool
+{
+    let highest = frame.land.w + 1.0;
+    var t = 0.0;
+    var gap = 0.05;
+    for (var n = 0; n < 96; n++)
+    {
+        let next = t + max(gap * 0.6, 0.05 * t + 0.3);
+        let there = from_ + direction * next;
+        if (next > 12000.0 || there.y > highest)
+        {
+            return false;
+        }
+
+        let nextGap = there.y - landAt(there.xz).x;
+        if (nextGap < 0.0)
+        {
+            *along = t + (next - t) * gap / max(gap - nextGap, 1e-6);
+            return true;
+        }
+
+        t = next;
+        gap = nextGap;
+    }
+
+    return false;
+}
 
 // The sky as the camera's picture shows it in a direction, where the picture reaches; otherwise
 // the light of the whole sky, which is near enough for a glance into water.
@@ -161,11 +200,11 @@ fn skyInDirection(direction: vec3f, light: Daylight) -> vec3f
         let shown = sstep(0.0, 0.08, min(inside.x, inside.y));
         if (shown > 0.0)
         {
-            return mix(light.sky, textureSampleLevel(skyImage, skyImageSampler, uv, 0.0).rgb, shown);
+            return mix(skyOutOfPicture(direction, light), textureSampleLevel(skyImage, skyImageSampler, uv, 0.0).rgb, shown);
         }
     }
 
-    return light.sky;
+    return skyOutOfPicture(direction, light);
 }
 
 // Light leaving a spot of the water's surface towards the camera.
@@ -185,10 +224,27 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
     let normal = normalize(vec3f(ripple.x * wavy, 1.0, ripple.y * wavy));
 
     let looking = max(dot(-direction, normal), 0.02);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - looking, 5.0);
+    // (Not in the original: a film of water a few centimetres deep, at the edge, mirrors little - the edge is not a line.)
+    let fresnel = (0.02 + 0.98 * pow(1.0 - looking, 5.0)) * sstep(0.0, 0.06, depth);
     var mirrored = reflect(direction, normal);
     mirrored.y = abs(mirrored.y);
-    let sky = skyInDirection(mirrored, light);
+    var sky = skyInDirection(mirrored, light);
+
+    // (Not in the original.) What stands over the water is mirrored in it too: the land the mirrored
+    // ray meets, as it looks from afar through the air between. (Not worked out in a far tile's
+    // picture, where water is never looked at.)
+    if (landShaped() && frame.capture.x < 0.5)
+    {
+        var reach: f32;
+        let leaving = vec3f(xz.x, surface.y + 0.02, xz.y);
+        if (mirroredLand(leaving, mirrored, &reach))
+        {
+            let met = leaving + mirrored * reach;
+            let up = groundNormal(met.xz);
+            let seen = shadeGround(met, max(viewDistance + reach, frame.detail.y), max(dot(-mirrored, up), 0.02), up, coverAt(met.xz));
+            sky = mix(clearSkyIn(mirrored), seen, exp(-(viewDistance + reach) / LAND_HAZE_DISTANCE));
+        }
+    }
 
     // What comes up out of it: its bed, through water that takes the red out first, and the light
     // the water scatters back itself, more of it the deeper it is.
