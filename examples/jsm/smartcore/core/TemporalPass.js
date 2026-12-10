@@ -8,8 +8,8 @@ export const GatheredFormat = 'rgba16float';
 /** The picture for the screen: bytes, encoded (sRGB) as they are written through a view that encodes them. */
 export const ShownFormat = 'rgba8unorm', ShownViewFormat = 'rgba8unorm-srgb';
 
-/** How much of each frame goes into the result while the view is still: a tenth, so about ten frames are gathered. */
-const Share = 0.1;
+/** How much of each frame goes into the result while the view is still: a twentieth, so about twenty frames are gathered. */
+const Share = 0.05;
 
 /** The fractions of a pixel the camera is moved by, frame after frame: sixteen spots spread evenly over a pixel (Halton's, to bases 2 and 3). */
 const Spots = Array.from( { length: 16 }, ( _, n ) => [ halton( n + 1, 2 ) - 0.5, halton( n + 1, 3 ) - 0.5 ] );

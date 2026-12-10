@@ -46,6 +46,9 @@ const SolidShadeMapSize = 4096;
 
 const shaderUrl = name => new URL( `./shaders/${ name }.wgsl`, import.meta.url );
 
+/** The cosine of the turn of the sun (a fifth of a degree) at which the lawn's sun follows it. */
+const SunStepCosine = Math.cos( 0.2 * Math.PI / 180 );
+
 export class LawnRenderer {
 
 	/**
@@ -186,6 +189,7 @@ export class LawnRenderer {
 		// (Every pipeline is made in the background, side by side: wait for them all.)
 		await Promise.all( [ lawn._shadowPass.ready, lawn._scenePass.ready, lawn._farShadowPass.ready, lawn._farScenePass.ready, lawn._lists?.ready ] );
 
+		lawn._sunHeld = [ 0, 0, 0 ];
 		lawn._farJobs = [];
 		lawn._farListing = new FarListing();
 
@@ -290,7 +294,19 @@ export class LawnRenderer {
 		const aspect = extent.width / extent.height;
 		const tanHalfFov = Math.tan( camera.fovY * 0.5 );
 		const viewProjection = camera.viewProjection( aspect );
-		const toSun = sun.direction;
+		// (Not in the original.) The sun the lawn is lit and shadowed by moves in steps of a fifth of a
+		// degree, not with every frame: the shadows are drawn into a map laid out square to the sun, and
+		// with each least turn of it every blade's shadow fell on other dots of the map - their edges
+		// flickered all the while the day went by. A step moves a blade's shadow by a millimetre.
+		const held = this._sunHeld;
+		const now = sun.direction;
+		if ( held[ 0 ] * now[ 0 ] + held[ 1 ] * now[ 1 ] + held[ 2 ] * now[ 2 ] < SunStepCosine ) {
+
+			held[ 0 ] = now[ 0 ]; held[ 1 ] = now[ 1 ]; held[ 2 ] = now[ 2 ];
+
+		}
+
+		const toSun = held;
 		const field = this._field;
 		const flatCover = LawnCover.of( lawn );
 
