@@ -281,9 +281,18 @@ export class BiomeMap extends WorldMap {
 
 		}
 
+		// (The water's surface beside the spot, on dry land too: the sea's, on a beach.)
+		let level = carved.level;
+		if ( height < 2 ) {
+
+			level = Math.max( level, 0 );
+
+		}
+
 		const point = this._point;
 		point.height = height;
 		point.water = water > height ? water : - Infinity;
+		point.level = level;
 		point.warmth = warmth;
 		point.rain = rain;
 		point.biomes = mix;
@@ -342,7 +351,7 @@ export class BiomeMap extends WorldMap {
 
 		const drawn = this._drawn;
 		const block = Math.min( Math.max( Math.trunc( f( BlockLength / spacing ) ), 4 ), Block );
-		const tileHeight = tile.height, tileWater = tile.water, tileBiome = tile.biome, tileOther = tile.other, tileOtherShare = tile.otherShare, tileWet = tile.wet;
+		const tileHeight = tile.height, tileWater = tile.water, tileLevel = tile.level, tileBiome = tile.biome, tileOther = tile.other, tileOtherShare = tile.otherShare, tileWet = tile.wet;
 		for ( let blockZ = 0; blockZ < across; blockZ += block ) {
 
 			for ( let blockX = 0; blockX < across; blockX += block ) {
@@ -382,6 +391,7 @@ export class BiomeMap extends WorldMap {
 						const at = column + row * across;
 						tileHeight[ at ] = point.height;
 						tileWater[ at ] = point.water;
+						tileLevel[ at ] = point.level;
 						tileBiome[ at ] = point.biomes.main.number;
 						tileOther[ at ] = point.biomes.other.number;
 						tileOtherShare[ at ] = Math.trunc( f( point.biomes.otherShare * 254 ) );

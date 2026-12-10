@@ -21,6 +21,9 @@ export class GroundPoint {
 
 		this.height = height;
 		this.water = water;
+
+		/** (Not in the original.) The height of the surface of the water beside the spot, if there is water there or next to it: on a bank, how far below it the water lies is told from this. Otherwise negative infinity. */
+		this.level = water;
 		this.warmth = warmth;
 		this.rain = rain;
 		this.biomes = biomes;
@@ -59,6 +62,9 @@ export class WorldTile {
 
 		/** The water's surface at each point (m); negative infinity where there is none. */
 		this.water = new Float32Array( across * across );
+
+		/** (Not in the original.) The surface of the water at or beside each point (m), on its banks too; negative infinity where there is none near. */
+		this.level = new Float32Array( across * across ).fill( - Infinity );
 
 		/** What grows at each point: the number of the biome that prevails (Biome.All), of the one it is passing into, and how much of that there is (0 to 127: 0 to a half). */
 		this.biome = new Uint8Array( across * across );
@@ -168,6 +174,7 @@ export class FlatMap extends WorldMap {
 
 		tile.height.fill( this._height );
 		tile.water.fill( - Infinity );
+		tile.level.fill( - Infinity );
 		tile.biome.fill( Biome.Grassland.number );
 		tile.other.fill( Biome.Grassland.number );
 		tile.otherShare.fill( 0 );

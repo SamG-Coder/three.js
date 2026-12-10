@@ -66,6 +66,9 @@ export const BlocksAcross = Side / BlockSide;
 /** The distance between samples in the finest square (m). */
 export const FinestSpacing = f( 0.05 );
 
+/** How far below a bank the water's surface is still told (m): see where a block is made. */
+const BankKept = 4;
+
 /** How many squares, unless told otherwise: enough to reach about a hundred kilometres. */
 export const DefaultLevels = 15;
 
@@ -608,7 +611,7 @@ export class LandAround {
 
 		const block = new Block();
 		const covers = this._covers, All = Biome.All, twice = f( 2 * spacing );
-		const height = tile.height, water = tile.water;
+		const height = tile.height, water = tile.water, surface = tile.level;
 		for ( let row = 0; row < BlockSide; row ++ ) {
 
 			for ( let column = 0; column < BlockSide; column ++ ) {
@@ -616,10 +619,38 @@ export class LandAround {
 				const from = column + 1 + ( row + 1 ) * Across, to = column + row * BlockSide;
 				const ground = height[ from ];
 				const depth = water[ from ] > ground ? f( water[ from ] - ground ) : 0;
+
+				// (Not in the original, which keeps 0 for dry ground.) On a bank the depth is kept as less
+				// than nothing: how far the water's surface lies below the ground. Between a sample under
+				// water and one on the bank the water's edge is then where the ground meets the surface -
+				// the same place whatever the distance between samples - and not a share of the way that
+				// changed with it, so that a river was narrower in every coarser square. Whoever reads a
+				// depth takes less than nothing for none.
+				// (Where no water is told of near the spot it is kept as far down as is told - unless a sample
+				// next to it is under water, as between coarse samples one may be: then as nothing, as the
+				// original has it, or the water's edge would be drawn in toward the wet sample.)
+				let kept = depth;
+				if ( ! ( depth > 0 ) ) {
+
+					if ( surface[ from ] > - Infinity ) {
+
+						kept = Math.max( f( surface[ from ] - ground ), - BankKept );
+
+					} else {
+
+						const wetBeside = water[ from - 1 ] > height[ from - 1 ] || water[ from + 1 ] > height[ from + 1 ]
+							|| water[ from - Across ] > height[ from - Across ] || water[ from + Across ] > height[ from + Across ]
+							|| water[ from - Across - 1 ] > height[ from - Across - 1 ] || water[ from - Across + 1 ] > height[ from - Across + 1 ]
+							|| water[ from + Across - 1 ] > height[ from + Across - 1 ] || water[ from + Across + 1 ] > height[ from + Across + 1 ];
+						kept = wetBeside ? 0 : - BankKept;
+
+					}
+
+				}
 				const slopeX = f( f( height[ from + 1 ] - height[ from - 1 ] ) / twice );
 				const slopeY = f( f( height[ from + Across ] - height[ from - Across ] ) / twice );
 				block.ground[ to ] = ground;
-				block.depth[ to ] = depth;
+				block.depth[ to ] = kept;
 				covers.at(
 					tile.spotX( column + 1 ), tile.spotY( row + 1 ), All[ tile.biome[ from ] ], All[ tile.other[ from ] ], f( tile.otherShare[ from ] / 254 ),
 					f( tile.wet[ from ] / 255 ), f( Math.sqrt( f( f( slopeX * slopeX ) + f( slopeY * slopeY ) ) ) ), depth, spacing ).pack( block.cover, to * 4 );

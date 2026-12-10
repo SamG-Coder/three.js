@@ -68,7 +68,7 @@ export class CloudSky {
 		sky._weatherPass = await WeatherMapPass.create( device, frameLayout, sky._noise );
 
 		sky._cloudResources = await CloudResources.create( device, sky._noise, sky._weatherPass.map, sky._skyViewPass.lut );
-		sky._cloudTargets = new CloudTargets( device, sky._extent );
+		sky._cloudTargets = new CloudTargets( device, CloudSky.cloudExtent( sky._extent ) );
 		[ sky._marchPass, sky._compositePass, sky._groundLightPass ] = await Promise.all( [
 			CloudMarchPass.create( device, frameLayout, sky._cloudResources ),
 			CompositePass.create( device, frameLayout, sky._cloudResources, sky._cloudTargets, ImageFormat ),
@@ -221,12 +221,25 @@ export class CloudSky {
 	}
 
 	/**
+	 * The size the clouds are marched at for a picture of a size. (Not in the original, which marches
+	 * them for every pixel of the picture.) Past so many pixels they are marched for fewer, and spread
+	 * over the picture where the sky's picture is put together: they are soft, and gathered over the
+	 * frames besides, and at the size of a large screen marching them was a third of the frame.
+	 */
+	static cloudExtent( extent ) {
+
+		const scale = Math.min( 1, Math.sqrt( CloudSky.MostCloudPixels / ( extent.width * extent.height ) ) );
+		return { width: Math.max( 1, Math.round( extent.width * scale ) ), height: Math.max( 1, Math.round( extent.height * scale ) ) };
+
+	}
+
+	/**
 	 * Recreates the cloud targets for the current picture size and quality. Whatever they had
 	 * accumulated is gone.
 	 */
 	_resizeCloudTargets() {
 
-		this._cloudTargets.resize( this._extent );
+		this._cloudTargets.resize( CloudSky.cloudExtent( this._extent ) );
 		this._compositePass.setTargets( this._cloudTargets );
 		this._accumulation.invalidate();
 
@@ -248,3 +261,6 @@ export class CloudSky {
 	}
 
 }
+
+/** The most pixels the clouds are marched for: a picture of more has them spread over it. */
+CloudSky.MostCloudPixels = 2e6;

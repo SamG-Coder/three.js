@@ -20,6 +20,9 @@ const STIFFNESS_CREEPER: f32 = 0.85;
 const THATCH_LEFT: f32 = 0.26;
 const STILL_LEVEL: f32 = 0.004;   // how far the surface may have moved (m)
 
+// (Not in the original.) How much darker a wet plant is than a dry one.
+const WET_PLANT: f32 = 0.8;
+
 // The blade that grows in one slot, already bent by the wind.
 fn growBlade(slot: BladeSlot) -> Blade
 {
@@ -71,9 +74,21 @@ fn growBlade(slot: BladeSlot) -> Blade
     // (Not in the original.) Nor is anything drawn where water stands on the ground: the water's surface
     // is drawn with the ground, behind everything, and what lay on its bed near the camera - stones, dead
     // grass - showed on top of it, dry, as far as blades are drawn and no further: a ring in the water.
-    if (blade.present > 0.0 && landShaped() && landAt(blade.root.xz).y > 0.02)
+    // (But not from the very edge: plants stand in the shallows, this one a little further out than that
+    // one - a ragged edge, as a bank has, and not a line.)
+    if (blade.present > 0.0 && landShaped())
     {
-        blade.present = 0.0;
+        let wading = fract(sin(dot(blade.root.xz, vec2f(12.9898, 78.233))) * 43758.5453);
+        let beside = landWithBank(blade.root.xz).y;
+        if (beside > 0.015 + 0.09 * wading * wading)
+        {
+            blade.present = 0.0;
+        }
+
+        // What stands at the water's edge is wet, and a little darker for it.
+        let wet = mix(1.0, WET_PLANT, wetBeside(beside));
+        blade.baseColour *= wet;
+        blade.tipColour *= wet;
     }
 
     // Nor where the ground has been worked and the lawn is gone: as the lawn goes, blade after blade.

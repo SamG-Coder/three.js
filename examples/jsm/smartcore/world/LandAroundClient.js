@@ -230,7 +230,7 @@ export class LandAroundClient {
 				const a = heights[ ( x0 + z0 ) * 2 + k ], b = heights[ ( x1 + z0 ) * 2 + k ], c = heights[ ( x0 + z1 ) * 2 + k ], d = heights[ ( x1 + z1 ) * 2 + k ];
 				const near = f( a + f( f( b - a ) * fu ) ), far = f( c + f( f( d - c ) * fu ) );
 				const value = f( near + f( f( far - near ) * fv ) );
-				if ( k === 0 ) into.ground = value; else into.depth = value;
+				if ( k === 0 ) into.ground = value; else into.depth = Math.max( value, 0 );   // (on a bank it is kept as less than nothing: LandAround)
 
 			}
 
@@ -266,7 +266,7 @@ export class LandAroundClient {
 		}
 
 		const at = ( j & ( Side - 1 ) ) * this.width + level * Side + ( i & ( Side - 1 ) );
-		into.ground = this.heights[ at * 2 ]; into.depth = this.heights[ at * 2 + 1 ];
+		into.ground = this.heights[ at * 2 ]; into.depth = Math.max( this.heights[ at * 2 + 1 ], 0 );
 		into.cover[ 0 ] = this.covers[ at * 4 ]; into.cover[ 1 ] = this.covers[ at * 4 + 1 ]; into.cover[ 2 ] = this.covers[ at * 4 + 2 ]; into.cover[ 3 ] = this.covers[ at * 4 + 3 ];
 		return true;
 

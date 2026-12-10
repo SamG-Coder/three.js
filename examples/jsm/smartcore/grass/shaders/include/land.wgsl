@@ -179,8 +179,9 @@ fn coarser(spot: LandSpot) -> vec2f
 
 // ---- What anyone may ask ----
 
-// The ground's height at a spot (x), and how deep water stands on it (y), both in metres.
-fn landAt(xz: vec2f) -> vec2f
+// The ground's height at a spot (x), and the depth of the water on it as the samples hold it (y): on
+// a bank less than nothing, how far down the water's surface is (m).
+fn landWithBank(xz: vec2f) -> vec2f
 {
     if (!landShaped())
     {
@@ -195,6 +196,29 @@ fn landAt(xz: vec2f) -> vec2f
     }
 
     return here;
+}
+
+// The ground's height at a spot (x), and how deep water stands on it (y), both in metres.
+// (On a bank the samples hold less than nothing for the depth - how far down the water is - so
+// that between them the water's edge falls where the ground meets its surface: LandAround.
+// landWithBank gives that as it is; here it is none.)
+fn landAt(xz: vec2f) -> vec2f
+{
+    let here = landWithBank(xz);
+    return vec2f(here.x, max(here.y, 0.0));
+}
+
+// (Not in the original.) How wet the ground is from the water beside it, 0 to 1: wet at the water's
+// edge, dry a hand's breadth above its surface.
+const WET_ABOVE_WATER: f32 = 0.10;
+
+// How much darker wet ground is than dry.
+const WET_GROUND: f32 = 0.62;
+
+// 'depth' as landWithBank gives it: less than nothing on a bank.
+fn wetBeside(depth: f32) -> f32
+{
+    return select(0.0, 1.0 - sstep(0.0, WET_ABOVE_WATER, -depth), landShaped());
 }
 
 fn groundHeight(xz: vec2f) -> f32

@@ -52,7 +52,7 @@
 			//
 			// Options, as the original's command line has them: ?seed=7&weather=broken&lawn=patchy&time=15
 			// &timescale=10&paused&fly&eye-height=30&east=0&south=0&yaw=90&pitch=-12&fov=70&exposure=0.3
-			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900
+			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1
 
 			import * as THREE from 'three/webgpu';
 			import { texture, uv } from 'three/tsl';
@@ -67,6 +67,7 @@
 			import { Wind } from 'three/addons/smartcore/grass/lawn/Wind.js';
 			import { LandAroundClient } from 'three/addons/smartcore/world/LandAroundClient.js';
 			import { Renderer } from 'three/addons/smartcore/core/Renderer.js';
+			import { CloudSky } from 'three/addons/smartcore/sky/CloudSky.js';
 			import { setDetailOverride } from 'three/addons/smartcore/grass/rendering/FarTiles.js';
 
 			const DegreesToRadians = Math.PI / 180, RadiansToDegrees = 180 / Math.PI;
@@ -146,6 +147,9 @@
 
 				} );
 
+				// (&full-clouds marches the clouds for every pixel of the picture, however large: see CloudSky.MostCloudPixels.)
+				if ( params.has( 'full-clouds' ) ) CloudSky.MostCloudPixels = Infinity;
+
 				// three.js puts the picture on screen, and nothing else: no depth, nothing see-through, and
 				// no conversion of colours - the picture's bytes are encoded for the screen already, so they
 				// go to it in one pass. (Left to convert them, three.js draws into an image of its own first,
@@ -154,8 +158,17 @@
 				renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 				renderer.setPixelRatio( 1 );
 				const fixed = number( 'width' ) !== null && number( 'height' ) !== null;
-				const size = () => fixed ? { width: number( 'width' ), height: number( 'height' ) } : { width: window.innerWidth, height: window.innerHeight };
-				renderer.setSize( size().width, size().height );
+				// (&scale=0.8 makes the picture of fewer pixels than the window has, and spreads it over the window.)
+				const size = () => {
+
+					if ( fixed ) return { width: number( 'width' ), height: number( 'height' ) };
+
+					const width = window.innerWidth, height = window.innerHeight;
+					const scale = Math.min( Math.max( number( 'scale' ) ?? 1, 0.25 ), 1 );
+					return { width: Math.max( 1, Math.round( width * scale ) ), height: Math.max( 1, Math.round( height * scale ) ) };
+
+				};
+				renderer.setSize( fixed ? size().width : window.innerWidth, fixed ? size().height : window.innerHeight );
 				document.body.appendChild( renderer.domElement );
 				await renderer.init();
 

@@ -22,6 +22,12 @@ struct FragmentOutput
     @builtin(frag_depth) fragDepth: f32,
 };
 
+// (Not in the original, where ground past the camera's far plane has the sky's depth, 1.) The depth of
+// the farthest ground: just short of the sky's, by which whoever reads the depth tells the two apart -
+// the picture is gathered over the frames where there is ground, and not where there is sky (TemporalPass),
+// and far hills taken for sky shook with the fraction of a pixel the camera is moved by each frame.
+const FARTHEST_GROUND_DEPTH: f32 = 0.9999999;
+
 // Distance (m) over which the air fades the lawn into the haze. What it fades into is the sky
 // picture's own idea of the ground at that pixel: far-off land seen through the same air.
 const HAZE_DISTANCE: f32 = 6000.0;
@@ -110,6 +116,31 @@ fn skyInDirection(direction: vec3f, light: Daylight) -> vec3f
     return skyOutOfPicture(direction, light);
 }
 
+// The height of the water's surface over its level (m) at a spot, as far as a pixel that covers
+// 'footprint' metres of it can see: four sizes of wave, each a sheet of the lawn's noise turned its own
+// way, stretched to its own size and carried its own way by the wind.
+fn waveSheet(xz: vec2f, turn: f32, size: f32, carried: f32) -> vec2f
+{
+    let c = cos(turn);
+    let s = sin(turn);
+    let at = xz + frame.windDrift.xy * carried;
+    return vec2f(c * at.x - s * at.y, s * at.x + c * at.y) / size;
+}
+
+fn waterHeight(xz: vec2f, footprint: f32) -> f32
+{
+    // (size of a sheet, m; the waves on it are a quarter, a sixteenth or a sixty-fourth of that across)
+    let swell = textureSampleLevel(noiseMap, noiseMapSampler, waveSheet(xz, 0.30, 41.0, 0.50), 0.0).r - 0.5;
+    let waves = textureSampleLevel(noiseMap, noiseMapSampler, waveSheet(xz, -0.55, 23.0, 0.35), 0.0).g - 0.5;
+    let ripples = textureSampleLevel(noiseMap, noiseMapSampler, waveSheet(xz, 1.02, 7.3, -0.22), 0.0).g - 0.5;
+    let fine = textureSampleLevel(noiseMap, noiseMapSampler, waveSheet(xz, 2.15, 9.7, 0.60), 0.0).a - 0.5;
+
+    return 0.060 * swell
+         + 0.022 * waves * (1.0 - sstep(0.7, 2.8, footprint))
+         + 0.008 * ripples * (1.0 - sstep(0.22, 0.9, footprint))
+         + 0.0022 * fine * (1.0 - sstep(0.07, 0.3, footprint));
+}
+
 // Light leaving a spot of the water's surface towards the camera.
 fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, cover: Cover) -> vec3f
 {
@@ -117,18 +148,23 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
     let light = daylightAt(xz);
     let toSun = frame.sunDirection.xyz;
 
-    // Ripples tilt the surface, more where the wind is stronger and less far off, where they are
-    // smaller than a pixel and only the average shows.
-    let drift = frame.windDrift.xy * 0.4;
-    let near = 1.0 - sstep(20.0, 300.0, viewDistance);
-    let ripple = (textureSampleLevel(noiseMap, noiseMapSampler, (xz + drift) / 3.1, 0.0).rg - 0.5)
-               + 0.6 * (textureSampleLevel(noiseMap, noiseMapSampler, (xz - 0.7 * drift) / 0.83 + 0.37, 0.0).ba - 0.5);
-    let wavy = (0.05 + 0.04 * frame.wind.z) * near;
-    let normal = normalize(vec3f(ripple.x * wavy, 1.0, ripple.y * wavy));
+    // Ripples tilt the surface, more where the wind is stronger. (Not as the original has them, nor as
+    // they were here at first - two sheets of noise a few metres across, their values taken for the
+    // tilt: the same blotches over and over. Now the water has a height, of waves of four sizes laid
+    // over each other, each turned its own way and drifting its own way, so that together they never
+    // come round again; and the tilt is that height's slope.) Waves smaller than the pixel that looks
+    // at them are left out - only their average shows, and each alone would be grain.
+    let flatLooking = max(-direction.y, 0.02);
+    let footprint = viewDistance * frame.timing.z / flatLooking;
+    let step_ = max(0.02, 0.5 * footprint);
+    let here = waterHeight(xz, footprint);
+    let slope = vec2f(waterHeight(xz + vec2f(step_, 0.0), footprint) - here, waterHeight(xz + vec2f(0.0, step_), footprint) - here) / step_;
+    let wavy = 0.55 + 0.45 * frame.wind.z;
+    let normal = normalize(vec3f(-slope.x * wavy, 1.0, -slope.y * wavy));
 
     let looking = max(dot(-direction, normal), 0.02);
     // (Not in the original: a film of water a centimetre deep, at the very edge, mirrors little - the edge is not a hard line. No wider: where a bank shelves gently, a wider one was a grey band along it.)
-    let fresnel = (0.02 + 0.98 * pow(1.0 - looking, 5.0)) * sstep(0.0, 0.012, depth);
+    let fresnel = (0.02 + 0.98 * pow(1.0 - looking, 5.0)) * sstep(0.0, 0.035, depth);
     var mirrored = reflect(direction, normal);
     mirrored.y = abs(mirrored.y);
     var sky = skyInDirection(mirrored, light);
@@ -151,18 +187,29 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
 
     // What comes up out of it: its bed, through water that takes the red out first, and the light
     // the water scatters back itself, more of it the deeper it is.
+    // (Not in the original.) How deep it is, for what shows through it, is taken over a stride round the
+    // spot and not at the spot alone: the bed is made of flat pieces, and where it drops from a shelf
+    // at the bank to the channel the water changed colour along a straight line, shelf by shelf.
+    const ROUND: f32 = 0.55;
+    let deep = 0.2 * (depth
+        + landAt(xz + vec2f(ROUND, 0.35 * ROUND)).y + landAt(xz + vec2f(-0.35 * ROUND, ROUND)).y
+        + landAt(xz + vec2f(-ROUND, -0.35 * ROUND)).y + landAt(xz + vec2f(0.35 * ROUND, -ROUND)).y);
     let bedAt = vec3f(xz.x, surface.y - depth, xz.y);
     // (Its bed is always shaded as the ground is from afar - not in the original, where near the camera
     // it is shaded as the ground near is, every clod and blade's shadow on it: seen through rippled water
     // that was a glitter of light and dark, and it stopped in a ring where the ground near stops.)
-    let bed = shadeGround(bedAt, max(viewDistance, frame.detail.y + 1.0), looking, vec3f(0.0, 1.0, 0.0), cover) * WET_BED;
-    let through = exp(-WATER_ABSORBS * depth * (1.0 + 1.0 / looking));
+    // (And it darkens as it goes under, over the first hand's breadth of depth - not all at once at the
+    // water's edge, which drew a dark line along every bank.)
+    let bed = shadeGround(bedAt, max(viewDistance, frame.detail.y + 1.0), looking, vec3f(0.0, 1.0, 0.0), cover) * mix(WET_GROUND, WET_BED, sstep(0.0, 0.08, deep));
+    let through = exp(-WATER_ABSORBS * deep * (1.0 + 1.0 / looking));
     let body = WATER_BODY * lightOnLevelGround(light) * (1.0 - through);
     let under = bed * through + body;
 
     // And the sun on its ripples.
     let halfway = normalize(toSun - direction);
-    let glint = pow(max(dot(normal, halfway), 0.0), WATER_SMOOTH) * (WATER_SMOOTH + 2.0) / 8.0 / looking;
+    // (Where the small waves are left out, the sun's light is spread as wide as they would have thrown it.)
+    let smooth_ = mix(WATER_SMOOTH, 40.0, sstep(0.05, 1.5, footprint));
+    let glint = pow(max(dot(normal, halfway), 0.0), smooth_) * (smooth_ + 2.0) / 8.0 / looking;
     let sun = light.sun * glint * fresnel * step(0.0, toSun.y);
 
     return mix(under, sky, fresnel) + sun;
@@ -243,7 +290,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
             let clear = exp(-t / LAND_HAZE_DISTANCE);
             out.outColour = vec4f(mix(sky, mix(clearSkyIn(direction), plants, clear), shown), 1.0);
             let at = frame.viewProjection * vec4f(eye + direction * t, 1.0);
-            out.fragDepth = clamp(at.z / at.w, 0.0, 1.0);
+            out.fragDepth = clamp(at.z / at.w, 0.0, FARTHEST_GROUND_DEPTH);
             return out;
         }
 
@@ -257,7 +304,8 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     let farTile = farTiles && viewDistance >= frame.farTiles.x;
     if (landShaped())
     {
-        let land = landAt(position.xz);
+        let bank = landWithBank(position.xz);
+        let land = vec2f(bank.x, max(bank.y, 0.0));
         let cover = coverAt(position.xz);
         if (land.y > 0.01)
         {
@@ -276,7 +324,8 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
 
             if (shown < 1.0)
             {
-                let own = shadeGround(position, viewDistance, steepness, up, cover);
+                // (Wet beside the water, and darker for it: not in the original.)
+                let own = shadeGround(position, viewDistance, steepness, up, cover) * mix(1.0, WET_GROUND, wetBeside(bank.y));
                 colour = select(own, mix(own, colour, shown), shown > 0.0);
             }
 
@@ -328,6 +377,6 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     // been worked: the earth there, in a hole or on a heap, is drawn by whoever keeps it.
     let clip = frame.viewProjection * vec4f(position, 1.0);
     let left = beyondPaving(position.xz) < 0.0 || groundIsWorked(position.xz);
-    out.fragDepth = select(clamp(clip.z / clip.w, 0.0, 1.0), 1.0, left);
+    out.fragDepth = select(clamp(clip.z / clip.w, 0.0, FARTHEST_GROUND_DEPTH), 1.0, left);
     return out;
 }

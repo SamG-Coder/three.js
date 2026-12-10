@@ -68,6 +68,9 @@ const Pulled = 12;
 /** How nearly as near two valleys have to be (m) for the ground between to be rounded off. */
 const RidgeRounded = 80;
 
+/** How far a stretch's surface has fallen away (m) at the end of its reach to the side: see where the valleys are cut. */
+const SurfaceFalls = f( 0.6 );
+
 /** One of the points water is gathered at. What it is worked out to be never changes. */
 class Node {
 
@@ -93,6 +96,8 @@ export class Carved {
 		this.height = 0;
 		/** The height of the water's surface there, if the spot is in a river or a pool; otherwise negative infinity. */
 		this.water = - Infinity;
+		/** (Not in the original.) The height of the surface of the water beside the spot, on its bank as well as in its bed: otherwise negative infinity. */
+		this.level = - Infinity;
 		/** How much of a valley floor the spot is: 1 in a bed and on its banks, 0 out of every valley's reach. */
 		this.valley = 0;
 		/** How near water the spot is: 1 at a river's or a pool's edge, 0 from as far off as the water reaches into its banks. */
@@ -557,7 +562,15 @@ export class Drainage {
 
 				if ( away < f( edge + 1 ) ) {
 
-					water = Math.max( water, surface );
+					// (Not as the original has it, which takes the stretch's surface as it is, out to here and
+					// no further. Where two stretches lie side by side - where a stream comes in, or round a
+					// bend - a spot is beside a higher part of the one than of the other, and the water stood
+					// a hand higher inside the one's reach than just outside it: a step in its surface, across
+					// the river and into its bank. Past the stretch's own edge of the water its surface now
+					// falls away, so that the other's takes over without a step. Its own banks stand over it
+					// there, and are as they were.)
+					const shore = reachPool > 0 ? f( reachPool + f( deep / f( 0.12 ) ) ) : f( width + f( f( f( 0.15 ) * deep ) / f( 0.45 ) ) );
+					water = Math.max( water, f( surface - f( SurfaceFalls * Noise.smooth( shore, f( edge + 1 ), away ) ) ) );
 
 				}
 
@@ -572,13 +585,13 @@ export class Drainage {
 		nearest = Math.max( f( nearest - f( f( f( 0.25 * RidgeRounded ) * both ) * both ) ), 0 );
 		if ( floors <= 0 ) {
 
-			into.height = lift; into.water = - Infinity; into.valley = 0; into.wet = 0; into.away = nearest;
+			into.height = lift; into.water = - Infinity; into.level = - Infinity; into.valley = 0; into.wet = 0; into.away = nearest;
 			return into;
 
 		}
 
 		const height = lowest;
-		into.height = height; into.water = water > height ? water : - Infinity; into.valley = floors; into.wet = wet; into.away = nearest;
+		into.height = height; into.water = water > height ? water : - Infinity; into.level = water; into.valley = floors; into.wet = wet; into.away = nearest;
 		return into;
 
 	}
