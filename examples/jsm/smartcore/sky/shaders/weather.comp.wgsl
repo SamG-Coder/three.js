@@ -27,6 +27,10 @@ const SCATTER_FILL: f32 = 0.95;
 const SCATTER_PATCH_LOW: f32 = 0.40;
 const SCATTER_PATCH_HIGH: f32 = 0.58;
 
+// How much of that cover the cloudlets have where they are thinnest, and where fullest.
+const SCATTER_THIN: f32 = 0.5;
+const SCATTER_FULL: f32 = 1.2;
+
 const FIELD_CONTRAST: f32 = 6.0;
 
 @compute @workgroup_size(8, 8)
@@ -55,7 +59,13 @@ fn main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3u)
 
     // Between the fields the sky is not empty: loose groups of small separate cloudlets fill it,
     // more of them the cloudier the day.
-    let scattered = amount * SCATTER_FILL * sstep(SCATTER_PATCH_LOW, SCATTER_PATCH_HIGH, patches);
+    // (Not as the original has it, where they are all of a size: the cloudlets are the lumps of a noise
+    // that repeats every few kilometres, and under an even cover the same ones stood in rows across the
+    // sky. Their cover now swells and thins from one kilometre or two to the next - here small and far
+    // apart, there larger and running together - which the repeats do not share.)
+    let swell = textureSampleLevel(planarNoise, planarNoiseSampler, uv * 6.0 + frame.coverageDrift.zw * 2.0 + vec2f(0.57, 0.23), 0.0).r;   // ~2.5 km
+    let scattered = amount * SCATTER_FILL * sstep(SCATTER_PATCH_LOW, SCATTER_PATCH_HIGH, patches)
+                  * mix(SCATTER_THIN, SCATTER_FULL, sstep(0.4, 0.6, swell));
     coverage = max(coverage, scattered);
 
     // Cloud type varies over very large regions and, more strongly, from one kilometre-sized

@@ -49,6 +49,9 @@ fn sunGlare(direction: vec3f) -> vec3f
     return inVisibleSun * falloff;
 }
 
+// How far to every side a cloud's edge is blurred, in the pixels the clouds are marched at.
+const EDGE_BLUR: f32 = 3.5;
+
 @fragment
 fn main(inputs: CloudFrameInputs) -> @location(0) vec4f
 {
@@ -64,7 +67,22 @@ fn main(inputs: CloudFrameInputs) -> @location(0) vec4f
     let highLayer = packCloudLayer(high.scattered, high.transmittance, high.distance, clearSky, origin, direction);
     color = color * highLayer.a + highLayer.rgb;
 
-    let mainLayer = textureSampleLevel(cloudLayer, cloudLayerSampler, inUv, 0.0);
+    var mainLayer = textureSampleLevel(cloudLayer, cloudLayerSampler, inUv, 0.0);
+
+    // (Not in the original, where the clouds are put on as they were marched: their edges as hard as
+    // the pixels.) Round its edge a cloud is blurred a little: taken with what lies a few pixels to
+    // every side. Where the sky is clear, or the cloud solid, nothing is changed - it is its edge, where
+    // about half the sky shows through, that goes soft.
+    let reach = EDGE_BLUR / vec2f(textureDimensions(cloudLayer));
+    var soft = mainLayer * 0.2;
+    for (var n = 0; n < 4; n++)
+    {
+        let turn = vec2f(select(-1.0, 1.0, (n & 1) == 0), select(-1.0, 1.0, n < 2));
+        soft += 0.12 * textureSampleLevel(cloudLayer, cloudLayerSampler, inUv + turn * reach * 0.6, 0.0);
+        soft += 0.08 * textureSampleLevel(cloudLayer, cloudLayerSampler, inUv + vec2f(turn.x * f32(n < 2), turn.y * f32(n >= 2)) * reach, 0.0);
+    }
+
+    mainLayer = mix(mainLayer, soft, saturate(6.0 * soft.a * (1.0 - soft.a)));
     color = color * mainLayer.a + mainLayer.rgb;
 
     color += sunGlare(direction);
