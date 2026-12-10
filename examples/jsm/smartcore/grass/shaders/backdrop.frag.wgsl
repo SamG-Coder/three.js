@@ -37,6 +37,28 @@ const HAZE_DISTANCE: f32 = 6000.0;
 // What they fade into is the sky without its clouds (daylight.wgsl, clearSkyIn): the clouds are behind them.
 const LAND_HAZE_DISTANCE: f32 = 16000.0;
 
+// (Not in the original, where the air is as thick at a mountain's top as at its foot.) A haze lies
+// in the low air besides, thinning with height: the plains and the feet of the hills go pale with
+// distance sooner than the tops, which stand out of it.
+const MIST_DISTANCE: f32 = 14000.0;  // how far one sees through it along the ground (m)
+const MIST_HEIGHT: f32 = 450.0;      // the height over which it thins to a third (m)
+
+// How much of what lies 'along' metres off, at 'there', comes through the air from 'eye'.
+fn throughAir(eye: vec3f, there: vec3f, along: f32) -> f32
+{
+    // The mist between the two heights, evened out along the way.
+    let a = max(eye.y, 0.0) / MIST_HEIGHT;
+    let b = max(there.y, 0.0) / MIST_HEIGHT;
+    let span = b - a;
+    var mist = exp(-a);
+    if (abs(span) > 1e-3)
+    {
+        mist = (exp(-a) - exp(-b)) / span;
+    }
+
+    return exp(-along / LAND_HAZE_DISTANCE - along * mist / MIST_DISTANCE);
+}
+
 // ---- Water ----
 
 // How quickly water takes each colour out of the light that passes through it (1/m): red first.
@@ -181,7 +203,7 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
             let met = leaving + mirrored * reach;
             let up = groundNormal(met.xz);
             let seen = shadeGround(met, max(viewDistance + reach, frame.detail.y), max(dot(-mirrored, up), 0.02), up, coverAt(met.xz));
-            sky = mix(clearSkyIn(mirrored), seen, exp(-(viewDistance + reach) / LAND_HAZE_DISTANCE));
+            sky = mix(clearSkyIn(mirrored), seen, throughAir(leaving, met, viewDistance + reach));
         }
     }
 
@@ -287,7 +309,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
 
         if (shown > 0.0)
         {
-            let clear = exp(-t / LAND_HAZE_DISTANCE);
+            let clear = throughAir(eye, eye + direction * t, t);
             out.outColour = vec4f(mix(sky, mix(clearSkyIn(direction), plants, clear), shown), 1.0);
             let at = frame.viewProjection * vec4f(eye + direction * t, 1.0);
             out.fragDepth = clamp(at.z / at.w, 0.0, FARTHEST_GROUND_DEPTH);
@@ -362,7 +384,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     }
 
     // (A far tile's picture is drawn without the air: it is put on where the picture is shown.)
-    let clear = select(exp(-viewDistance / select(HAZE_DISTANCE, LAND_HAZE_DISTANCE, landShaped())), 1.0, picture);
+    let clear = select(select(exp(-viewDistance / HAZE_DISTANCE), throughAir(eye, position, viewDistance), landShaped()), 1.0, picture);
     var air = sky;
     if (landShaped())
     {
