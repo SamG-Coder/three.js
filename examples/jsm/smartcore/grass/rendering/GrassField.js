@@ -172,17 +172,23 @@ function keepAt( distance, level ) {
 }
 
 /** True if what covers a tile's ground (the tile being listed) has anything of a group. */
-function holds( group ) {
+// One byte of the cover of the tile being listed (LawnCover says which).
+function coverByte( at ) {
 
-	const get = at => ( tileU32[ 6 + ( at >> 2 ) ] >>> ( 8 * ( at & 3 ) ) ) & 0xFF;
+	return ( tileU32[ 6 + ( at >> 2 ) ] >>> ( 8 * ( at & 3 ) ) ) & 0xFF;
+
+}
+
+/** Whether the tile being listed holds anything of a group (see GroupDistance). */
+function holds( group ) {
 
 	switch ( group ) {
 
-		case 0: return get( LawnCover.GrassCover ) !== 0 || get( LawnCover.GrassPatchiness ) !== 0 || get( LawnCover.Tussocks ) !== 0 || get( LawnCover.Thatch ) !== 0 || get( LawnCover.Weeds ) !== 0;
-		case 1: return get( LawnCover.Leaves ) !== 0;
-		case 2: return get( LawnCover.Mulch ) !== 0;
-		case 3: return get( LawnCover.Creepers ) !== 0;
-		default: return get( LawnCover.Gravel ) !== 0 || get( LawnCover.Stones ) !== 0;
+		case 0: return coverByte( LawnCover.GrassCover ) !== 0 || coverByte( LawnCover.GrassPatchiness ) !== 0 || coverByte( LawnCover.Tussocks ) !== 0 || coverByte( LawnCover.Thatch ) !== 0 || coverByte( LawnCover.Weeds ) !== 0;
+		case 1: return coverByte( LawnCover.Leaves ) !== 0;
+		case 2: return coverByte( LawnCover.Mulch ) !== 0;
+		case 3: return coverByte( LawnCover.Creepers ) !== 0;
+		default: return coverByte( LawnCover.Gravel ) !== 0 || coverByte( LawnCover.Stones ) !== 0;
 
 	}
 
@@ -345,6 +351,7 @@ export class GrassField {
 		const boundsMax = [ - Infinity, - Infinity, - Infinity ];
 
 		const reach = fullDetail ? this._fullReach : DrawDistance;
+		const reachSquared = reach * reach * ( 1 + 1e-12 );
 		const range = Math.ceil( reach / TileSize );
 		const centreX = Math.floor( eye[ 0 ] / TileSize );
 		const centreZ = Math.floor( eye[ 2 ] / TileSize );
@@ -363,8 +370,9 @@ export class GrassField {
 				// Level lawn, or the ground under the tile, taken as flat; the tile's box reaches from
 				// its lowest corner to the tallest plant over its highest.
 				const middleX = ( x + 0.5 ) * TileSize, middleZ = ( z + 0.5 ) * TileSize;
-				const flatAway = Math.hypot( eye[ 0 ] - middleX, eye[ 2 ] - middleZ );
-				if ( flatAway >= reach ) continue;
+				// (Sooner told by the squares; whether a tile is within reach is settled below, by its distance.)
+				const flatX = eye[ 0 ] - middleX, flatZ = eye[ 2 ] - middleZ;
+				if ( flatX * flatX + flatZ * flatZ >= reachSquared ) continue;
 
 				if ( land !== null && ( ! land.tryTile( x, z, ground ) || ground.bare ) ) continue;
 

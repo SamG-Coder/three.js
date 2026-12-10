@@ -32,6 +32,9 @@ export class LawnMapPass {
 			usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
 		} );
 
+		// What the map was last drawn from (the frame's `lawn`): nothing yet.
+		this._drawnFrom = new Float32Array( 4 ).fill( NaN );
+
 		const layout = createBindGroupLayout( device, 1, [ shader.code ] );
 		this._pipeline = createComputePipeline( device, device.createPipelineLayout( { bindGroupLayouts: [ frameLayout, layout ] } ), shader.module, 'lawn map' );
 		this._group = device.createBindGroup( {
@@ -45,7 +48,23 @@ export class LawnMapPass {
 
 	}
 
-	record( encoder, frameGroup ) {
+	/**
+	 * @param {FrameUniforms} uniforms - The frame's, as they are bound: the map is drawn from their `lawn`
+	 * alone, and is not drawn again while that is what it was last drawn from.
+	 */
+	record( encoder, frameGroup, uniforms ) {
+
+		const drawn = this._drawnFrom;
+		let same = true;
+		for ( let n = 0; n < 4; n ++ ) {
+
+			const value = uniforms.get( 'lawn', n );
+			same &&= drawn[ n ] === value;
+			drawn[ n ] = value;
+
+		}
+
+		if ( same ) return;
 
 		const pass = encoder.beginComputePass( { label: 'lawn map' } );
 		pass.setPipeline( this._pipeline );
@@ -291,7 +310,11 @@ export class ScenePass {
 		this._grown = null;
 
 		// Blades thinner than a pixel are faded through alpha to coverage instead of flickering.
-		const grass = { ...targets, fragment: shaders.grassFragment, topology: 'triangle-strip', alphaToCoverage: true };
+		// (With one sample a pixel there is no coverage to turn alpha into: the blades' other fragment
+		// shader leaves a thin blade out of some pixels instead, differently each frame - see LawnRenderer.)
+		const grass = samples > 1
+			? { ...targets, fragment: shaders.grassFragment, topology: 'triangle-strip', alphaToCoverage: true }
+			: { ...targets, fragment: shaders.grassFragmentOneSample, topology: 'triangle-strip' };
 
 		/** Resolves once the pass's pipelines are made (in the background, with everyone else's). */
 		// (As the shadows' are: where blades are listed, nothing waits for the pipeline that draws every slot.)

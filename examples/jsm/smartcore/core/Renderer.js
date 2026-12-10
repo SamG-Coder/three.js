@@ -71,7 +71,15 @@ export class Renderer {
 	 */
 	static async create( device, extent, options = {} ) {
 
-		const { samples = 4, land = null, farTiles = true, fullDetail = 0, farPictures, listBlades = true, bladeSlots, relightFarTiles = true, temporal = true } = options;
+		const { samples = 4, land = null, farTiles = true, fullDetail = 0, listBlades = true, bladeSlots, relightFarTiles = true, temporal = true } = options;
+
+		// (Not in the original.) How many far tiles' pictures are kept goes by the size of the picture: the
+		// far tiles are cut so that each is about as large on the screen, so a larger screen has more of
+		// them in view - and all the way round the camera more than were kept, so that turning on the spot
+		// threw pictures away and drew them again, lap after lap, at a third of the frames' time. (The whole
+		// round is some 2000 pictures at 1110 by 1248, and 2400 at 2560 by 1440: kept with a quarter to spare.)
+		const pixels = extent.width * extent.height;
+		const farPictures = options.farPictures ?? ( pixels <= 2.2e6 ? 2560 : pixels <= 4.2e6 ? 3072 : 4096 );
 		const renderer = new Renderer();
 		renderer.device = device;
 		renderer.samples = samples;
@@ -83,7 +91,7 @@ export class Renderer {
 		const landHere = land === null ? null : new LandForLawn( land, renderer._landImages );
 
 		// (The camera's last step and the gathering over frames are made meanwhile: they wait for nothing of the lawn's.)
-		const presenting = PresentPass.create( device, PictureViewFormat );
+		const presenting = PresentPass.create( device, PictureViewFormat, null, samples );
 		const gathering = temporal ? TemporalPass.create( device, samples ) : null;
 
 		// The lawn grows on the land.

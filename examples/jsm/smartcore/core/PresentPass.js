@@ -34,12 +34,14 @@ export class PresentPass {
 	 * @param {?PushConstants} [constants] - The application's push constants (Gpu.js), if the pass is to share them: the application then uploads them. Left out, the pass keeps its own and sends them itself.
 	 * @return {Promise<PresentPass>}
 	 */
-	static async create( device, colorFormat, constants = null ) {
+	static async create( device, colorFormat, constants = null, samples = 4 ) {
 
-		const [ vertex, code ] = await Promise.all( [
+		const [ vertex, written ] = await Promise.all( [
 			loadShader( new URL( '../engine/shaders/fullscreen.vert.wgsl', import.meta.url ) ).then( source => createShaderModule( device, source, 'fullscreen.vert' ) ),
 			loadShader( new URL( './shaders/present.frag.wgsl', import.meta.url ) ),
 		] );
+		// (A scene of one sample a pixel is an image of another kind to the shader: read the same way, its one sample the first.)
+		const code = samples > 1 ? written : written.replace( 'texture_multisampled_2d<f32>', 'texture_2d<f32>' ).replace( 'i32(textureNumSamples(scene))', '1' );
 		const fragment = await createShaderModule( device, code, 'present.frag' );
 		return new PresentPass( device, colorFormat, constants, code, vertex, fragment );
 

@@ -49,6 +49,12 @@ const shaderUrl = name => new URL( `./shaders/${ name }.wgsl`, import.meta.url )
 /** The cosine of the turn of the sun (a fifth of a degree) at which the lawn's sun follows it. */
 const SunStepCosine = Math.cos( 0.2 * Math.PI / 180 );
 
+/**
+ * Samples per pixel the far tiles' pictures and the ground's swatches are drawn with, whatever the
+ * screen's scene has: they are made once and kept, and are the same picture either way.
+ */
+const PictureSamples = 4;
+
 export class LawnRenderer {
 
 	/**
@@ -131,8 +137,8 @@ export class LawnRenderer {
 		lawn._noise = await createGeneratedImage( device, codes[ 'noise.comp' ], [ NoiseSize, NoiseSize ], 8, 'lawn noise' );
 		lawn._lawnMapPass = new LawnMapPass( device, frameLayout, lawn._noise, { code: codes[ 'lawn_map.comp' ], module: modules[ 'lawn_map.comp' ] } );
 		lawn._field = new GrassField( device, fullDetail, fullReach );
-		lawn._swatches = await GroundSwatches.create( device, samples );
-		lawn._far = await FarTiles.create( device, FarTilesModule.samplesFor( samples ), farPictures, relightFarTiles );
+		lawn._swatches = await GroundSwatches.create( device, PictureSamples );
+		lawn._far = await FarTiles.create( device, PictureSamples, farPictures, relightFarTiles );
 		lawn._farAllowed = ! fullDetail;
 		lawn._farOn = farTiles && lawn._farAllowed;
 
@@ -172,7 +178,29 @@ export class LawnRenderer {
 		lawn._reachPass = new ReachPass( device, [ frameLayout, lawnLayout ], modules[ 'fullscreen.vert' ], modules[ 'reach.frag' ] );
 		lawn.setSky( sky );
 
-		const sceneShaders = { fullscreen: modules[ 'fullscreen.vert' ], backdrop: modules[ 'backdrop.frag' ], grassVertex: modules[ 'grass.vert' ], grassFragment: modules[ 'grass.frag' ], grassGrownVertex: modules[ 'grass_grown.vert' ] ?? null };
+		// (Not in the original, which always draws with several samples a pixel.) With one sample a blade
+		// thinner than a pixel cannot cover a share of it: it is drawn in that share of the pixels it
+		// crosses instead, which ones changing with every frame, and the picture gathered over the frames
+		// (TemporalPass) makes the share of it.
+		if ( samples === 1 ) {
+
+			const whole = '    return vec4f(colour, in.inRibbon.z);';
+			if ( ! codes[ 'grass.frag' ].includes( whole ) ) throw new Error( 'LawnRenderer: grass.frag has changed; its one-sample form must be made anew.' );
+			const oneSample = codes[ 'grass.frag' ]
+				.replace( '    @location(0) inPosition: vec3f,', '    @builtin(position) fragCoord: vec4f,\n    @location(0) inPosition: vec3f,' )
+				.replace( whole, `    let shift = frame.capture.yz / frame.timing.z * 61.0;
+    let speck = fract(52.9829189 * fract(dot(floor(in.fragCoord.xy) + floor(shift), vec2f(0.06711056, 0.00583715))));
+    if (in.inRibbon.z <= speck)
+    {
+        discard;
+    }
+
+    return vec4f(colour, 1.0);` );
+			modules[ 'grass.frag, one sample' ] = await createShaderModule( device, oneSample, 'grass.frag, one sample' );
+
+		}
+
+		const sceneShaders = { fullscreen: modules[ 'fullscreen.vert' ], backdrop: modules[ 'backdrop.frag' ], grassVertex: modules[ 'grass.vert' ], grassFragment: modules[ 'grass.frag' ], grassFragmentOneSample: modules[ 'grass.frag, one sample' ] ?? null, grassGrownVertex: modules[ 'grass_grown.vert' ] ?? null };
 		const shadowGrown = modules[ 'grass_shadow_grown.vert' ] ?? null;
 		const sceneLayouts = [ frameLayout, lawnLayout, shadowLayout, skyLayout ];
 		lawn._shadowPass = new ShadowPass( device, frameLayout, lawnLayout, shadowLayout, solidShade, modules[ 'grass_shadow.vert' ], SunShadow.MapSize, shadowGrown );
@@ -186,9 +214,9 @@ export class LawnRenderer {
 		// (Where the pictures are lit as they are shown, each is drawn a second time, under the sky's light alone: with a block of its own.)
 		lawn._farSkyUniforms = lawn._far.relit ? Array.from( { length: FarTilesModule.MostPerFrame }, ( _, n ) => lawn._newBlock( `far tile frame ${ n }, sky` ) ) : [];
 		lawn._farShadowPass = new ShadowPass( device, frameLayout, lawnLayout, shadowLayout, solidShade, modules[ 'grass_shadow.vert' ], FarTilesModule.ShadowMapSize, shadowGrown );
-		lawn._farScenePass = FarTilesModule.samplesFor( samples ) === samples
+		lawn._farScenePass = PictureSamples === samples
 			? lawn._scenePass
-			: new ScenePass( device, sceneLayouts, sceneShaders, FarTilesModule.samplesFor( samples ) );
+			: new ScenePass( device, sceneLayouts, sceneShaders, PictureSamples );
 		// (Every pipeline is made in the background, side by side: wait for them all.)
 		await Promise.all( [ lawn._shadowPass.ready, lawn._scenePass.ready, lawn._farShadowPass.ready, lawn._farScenePass.ready, lawn._lists?.ready, lawn._reachPass.ready ] );
 
@@ -377,7 +405,7 @@ export class LawnRenderer {
 		uniforms.set( 'bake', [ 0, 0, 0, this._far.relit ? 1 : 0 ] );
 
 		block.write( uniforms.f32 );
-		this._lawnMapPass.record( encoder, frameGroup );
+		this._lawnMapPass.record( encoder, frameGroup, uniforms );
 
 		// The far tiles' pictures that are due, then the lawn near, which shows them past it.
 		const fades = field.fullDetail ? Fades.None : this._farOn ? Fades.GrassToTheEnd : Fades.AsMade;
@@ -595,7 +623,7 @@ export class LawnRenderer {
 
 		// (Every slot of a swatch's square is drawn, as the original draws it - too many to list: by the
 		// pipelines nothing waited for at the start, so the swatches wait until those are there.)
-		if ( ! this._shadowPass.whole || ! this._scenePass.whole ) return;
+		if ( ! this._shadowPass.whole || ! this._farScenePass.whole ) return;
 
 		const Height = 10;
 		const half = 0.5 * Swatches.Drawn;
@@ -639,9 +667,9 @@ export class LawnRenderer {
 			.set( 'shadeToMap', [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
 		block.write( uniforms.f32 );
 
-		this._lawnMapPass.record( encoder, frameGroup );
+		this._lawnMapPass.record( encoder, frameGroup, uniforms );
 		this._shadowPass.record( encoder, frame, this._bakeLawn, this._shadowPass.plan( this._push, field.shadowCasters, Fades.None, shadow.texelSize ) );
-		this._scenePass.record( encoder, frame, this._bakeLawn, this._shadowPass.sampleGroup, this._sky, target, this._scenePass.plan( this._push, field.view, Fades.None ), false );
+		this._farScenePass.record( encoder, frame, this._bakeLawn, this._shadowPass.sampleGroup, this._sky, target, this._farScenePass.plan( this._push, field.view, Fades.None ), false );
 		swatches.resolve( encoder );
 		if ( swatches.ready ) this._framesSinceMade = 0;
 

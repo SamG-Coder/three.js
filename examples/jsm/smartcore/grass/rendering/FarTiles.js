@@ -325,6 +325,9 @@ function makeJob( key, ground, eye ) {
 
 }
 
+// Kept and used again by `plan`, which is called every frame.
+const _middle = [ 0, 0, 0 ], _fromThen = [ 0, 0, 0 ], _fromNow = [ 0, 0, 0 ];
+
 export class FarTiles {
 
 	/**
@@ -541,7 +544,8 @@ export class FarTiles {
 			const ground = this._groundOf( key, land );
 			const side = key.side;
 			const minX = key.x * side, minZ = key.z * side, maxX = minX + side, maxZ = minZ + side;
-			const middle = [ 0.5 * ( minX + maxX ), 0.5 * ( ground.low + ground.high ), 0.5 * ( minZ + maxZ ) ];
+			const middle = _middle;
+			middle[ 0 ] = 0.5 * ( minX + maxX ); middle[ 1 ] = 0.5 * ( ground.low + ground.high ); middle[ 2 ] = 0.5 * ( minZ + maxZ );
 			const distance = Math.hypot( eye[ 0 ] - middle[ 0 ], eye[ 1 ] - middle[ 1 ], eye[ 2 ] - middle[ 2 ] );
 			const seen = inView.sees( minX, ground.low - 1, minZ, maxX, ground.high + 1, maxZ );
 			this._seenCount += seen ? 1 : 0;
@@ -564,8 +568,9 @@ export class FarTiles {
 			if ( seen ) picture.lastShown = this._frame;
 
 			// How far out of date it is: 1 is as far as it may be.
-			const fromThen = [ middle[ 0 ] - picture.eye[ 0 ], middle[ 1 ] - picture.eye[ 1 ], middle[ 2 ] - picture.eye[ 2 ] ];
-			const fromNow = [ middle[ 0 ] - eye[ 0 ], middle[ 1 ] - eye[ 1 ], middle[ 2 ] - eye[ 2 ] ];
+			const fromThen = _fromThen, fromNow = _fromNow;
+			fromThen[ 0 ] = middle[ 0 ] - picture.eye[ 0 ]; fromThen[ 1 ] = middle[ 1 ] - picture.eye[ 1 ]; fromThen[ 2 ] = middle[ 2 ] - picture.eye[ 2 ];
+			fromNow[ 0 ] = middle[ 0 ] - eye[ 0 ]; fromNow[ 1 ] = middle[ 1 ] - eye[ 1 ]; fromNow[ 2 ] = middle[ 2 ] - eye[ 2 ];
 			const turn = angle( fromThen, fromNow ) / MostTurn;
 			const nearer = Math.abs( Math.log( distance / Math.max( Math.hypot( fromThen[ 0 ], fromThen[ 1 ], fromThen[ 2 ] ), 1e-3 ) ) ) / Math.log( MostNearer );
 			const sun = angle( picture.toSun, toSun ) / ( this.relit ? MostSunMoveRelit : MostSunMove );
