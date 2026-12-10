@@ -88,9 +88,27 @@ export function samplersOf( device ) {
  */
 export function createGraphicsPipeline( device, options ) {
 
+	return device.createRenderPipeline( graphicsPipelineDescriptor( options ) );
+
+}
+
+/**
+ * The same, made in the background: several asked for at once are compiled side by side, where
+ * making them one after another holds everything up for each in turn.
+ *
+ * @return {Promise<GPURenderPipeline>}
+ */
+export function createGraphicsPipelineAsync( device, options ) {
+
+	return device.createRenderPipelineAsync( graphicsPipelineDescriptor( options ) );
+
+}
+
+function graphicsPipelineDescriptor( options ) {
+
 	const {
 		label, layout, vertex, fragment = null, topology = 'triangle-list', colorFormat = null, depthFormat = null,
-		samples = 1, alphaToCoverage = false, alphaBlend = false, depthBiasSlope = 0, depthBiasConstant = 0,
+		samples = 1, alphaToCoverage = false, alphaBlend = false, depthBiasSlope = 0, depthBiasConstant = 0, moreColorFormats = [],
 	} = options;
 
 	const descriptor = {
@@ -117,7 +135,7 @@ export function createGraphicsPipeline( device, options ) {
 					color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
 					alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
 				} : undefined,
-			} ],
+			}, ...moreColorFormats.map( format => ( { format } ) ) ],
 		};
 
 	}
@@ -134,7 +152,7 @@ export function createGraphicsPipeline( device, options ) {
 
 	}
 
-	return device.createRenderPipeline( descriptor );
+	return descriptor;
 
 }
 

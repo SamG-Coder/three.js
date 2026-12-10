@@ -24,8 +24,14 @@ struct Temporal
 
 struct FragmentOutput
 {
-    @location(0) outColour: vec4f,
+    @location(0) outColour: vec4f,   // what has been gathered: light, as it is
+    @location(1) outShown: vec4f,    // the same, for the screen (written through an sRGB view, which encodes it)
 };
+
+fn both(colour: vec3f) -> FragmentOutput
+{
+    return FragmentOutput(vec4f(colour, 1.0), vec4f(colour, 1.0));
+}
 
 // Brightness and two colour differences: what is gathered is held to this frame's colours in these,
 // which keeps its hue better than holding red, green and blue each to its own range.
@@ -42,14 +48,12 @@ fn fromYCoCg(c: vec3f) -> vec3f
 @fragment
 fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> FragmentOutput
 {
-    var out: FragmentOutput;
     let pixel = vec2i(fragCoord.xy);
     let last = vec2i(temporal.resolution.xy) - 1;
     let now = textureLoad(picture, pixel, 0).rgb;
     if (temporal.settings.y > 0.5)
     {
-        out.outColour = vec4f(now, 1.0);
-        return out;
+        return both(now);
     }
 
     // The nearest thing any of the pixels round this one shows: at an edge, what is in front moves the edge.
@@ -68,8 +72,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     // knows of, and gathered over the frames they would trail behind themselves; and it is smooth already.
     if (depth >= 1.0)
     {
-        out.outColour = vec4f(now, 1.0);
-        return out;
+        return both(now);
     }
 
     // Where that spot was in the last frame's view.
@@ -78,8 +81,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     let uv = before.xy / before.w * 0.5 + 0.5;
     if (before.w <= 0.0 || any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)))
     {
-        out.outColour = vec4f(now, 1.0);
-        return out;
+        return both(now);
     }
 
     // This frame's colours round the pixel: their mean, and how far they spread.
@@ -103,6 +105,5 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     // (Where the view has moved far across the screen since the last frame, more of this frame is taken.)
     let moved = length((uv - inUv) * temporal.resolution.xy);
     let share = mix(temporal.settings.x, 0.35, saturate(moved / 24.0));
-    out.outColour = vec4f(mix(fromYCoCg(held), now, share), 1.0);
-    return out;
+    return both(mix(fromYCoCg(held), now, share));
 }

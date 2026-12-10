@@ -55,11 +55,14 @@ export class BladeLists {
 		lists.frameLayout = createBindGroupLayout( device, 0, [ growCode, listCode ] );
 		const layout = createBindGroupLayout( device, 2, [ growCode, listCode ] );
 		const pipelineLayout = device.createPipelineLayout( { bindGroupLayouts: [ lists.frameLayout, lawnLayout, layout ] } );
-		const pipeline = ( module, entryPoint ) => device.createComputePipeline( { label: entryPoint, layout: pipelineLayout, compute: { module, entryPoint } } );
-		lists._grow = pipeline( growModule, 'main' );
-		lists._countBlocks = pipeline( listModule, 'countBlocks' );
-		lists._placeBlocks = pipeline( listModule, 'placeBlocks' );
-		lists._listBlades = pipeline( listModule, 'listBlades' );
+		const pipeline = ( module, entryPoint ) => device.createComputePipelineAsync( { label: entryPoint, layout: pipelineLayout, compute: { module, entryPoint } } );
+
+		/** Resolves once the pipelines are made (in the background, with everyone else's). */
+		lists.ready = Promise.all( [ pipeline( growModule, 'main' ), pipeline( listModule, 'countBlocks' ), pipeline( listModule, 'placeBlocks' ), pipeline( listModule, 'listBlades' ) ] ).then( made => {
+
+			[ lists._grow, lists._countBlocks, lists._placeBlocks, lists._listBlades ] = made;
+
+		} );
 
 		const storage = ( label, size, usage = 0 ) => device.createBuffer( { label, size, usage: GPUBufferUsage.STORAGE | usage } );
 

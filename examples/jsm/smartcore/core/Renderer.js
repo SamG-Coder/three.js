@@ -22,8 +22,12 @@ import { LandForLawn } from './LandForLawn.js';
 import { PresentPass } from './PresentPass.js';
 import { TemporalPass } from './TemporalPass.js';
 
-/** The format of the picture: what the present pass writes is linear, and is kept encoded. */
-export const PictureFormat = 'rgba8unorm-srgb';
+/**
+ * The format of the picture: bytes, encoded for the screen (sRGB). What the present pass writes
+ * is light as it is, and it writes through a view that encodes it (PictureViewFormat) - so whoever
+ * shows the picture can put its bytes on the screen as they are.
+ */
+export const PictureFormat = 'rgba8unorm', PictureViewFormat = 'rgba8unorm-srgb';
 
 export class Renderer {
 
@@ -78,14 +82,18 @@ export class Renderer {
 		renderer._landImages = land === null ? null : new LandImages( device, land );
 		const landHere = land === null ? null : new LandForLawn( land, renderer._landImages );
 
+		// (The camera's last step and the gathering over frames are made meanwhile: they wait for nothing of the lawn's.)
+		const presenting = PresentPass.create( device, PictureViewFormat );
+		const gathering = temporal ? TemporalPass.create( device, samples ) : null;
+
 		// The lawn grows on the land.
 		renderer._lawn = await LawnRenderer.create( device, samples, renderer._skyOverLawn(), {
 			land: landHere, fullDetail: fullDetail > 0, fullReach: fullDetail > 0 ? fullDetail : 300, farTiles, farPictures, listBlades, bladeSlots, relightFarTiles,
 		} );
 		performance.mark( 'smartcore:lawn' );
-		renderer._presentPass = await PresentPass.create( device, PictureFormat );
+		renderer._presentPass = await presenting;
 		renderer._presentPass.setSource( renderer._scene.color, samples );
-		renderer._temporal = temporal ? await TemporalPass.create( device, samples ) : null;
+		renderer._temporal = await gathering;
 		renderer._makePicture( extent );
 		return renderer;
 
@@ -97,24 +105,17 @@ export class Renderer {
 
 		/** The picture: what the camera makes of the scene, for whoever puts it on screen. */
 		this._picture = this.device.createTexture( {
-			label: 'picture', size: [ extent.width, extent.height ], format: PictureFormat,
+			label: 'picture', size: [ extent.width, extent.height ], format: PictureFormat, viewFormats: [ PictureViewFormat ],
 			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
 		} );
-		this._pictureView = this._picture.createView();
-		this._temporal?.setSource( this._picture, this._scene.depth );
+		this._pictureView = this._picture.createView( { format: PictureViewFormat } );
+		this._temporal?.setSource( this._picture, this._scene.depth, this._pictureView );
 
 	}
 
 	get picture() {
 
 		return this._temporal?.picture ?? this._picture;
-
-	}
-
-	/** True if the picture holds light as it is (it is gathered over the frames, in floating point); false if it is encoded for the screen (sRGB). */
-	get pictureIsLinear() {
-
-		return this._temporal !== null;
 
 	}
 

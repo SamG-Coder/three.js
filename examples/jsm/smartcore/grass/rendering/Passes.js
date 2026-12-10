@@ -2,7 +2,7 @@
  * The lawn's passes (Rendering/Passes/LawnMapPass.cs, ShadowPass.cs, ScenePass.cs).
  */
 
-import { beginScene, createComputePipeline, createGraphicsPipeline, samplersOf, SceneColorFormat, SceneDepthFormat } from '../../engine/Gpu.js';
+import { beginScene, createComputePipeline, createGraphicsPipelineAsync, samplersOf, SceneColorFormat, SceneDepthFormat } from '../../engine/Gpu.js';
 import { createBindGroupLayout } from '../../engine/Shaders.js';
 import { drawAll, planAll } from './GrassLayer.js';
 import * as SunShadow from './SunShadow.js';
@@ -107,8 +107,23 @@ export class ShadowPass {
 			depthFormat: ShadowPass.DepthFormat,
 			depthBiasSlope: ShadowPass.DepthBiasSlope,
 		};
-		this._pipeline = createGraphicsPipeline( device, { ...options, vertex } );
-		this._grown = grownVertex === null ? null : createGraphicsPipeline( device, { ...options, label: 'lawn shadows, listed', vertex: grownVertex } );
+		this._pipeline = null;
+		this._grown = null;
+		this._listing = grownVertex !== null;
+
+		/** Resolves once the pass's pipelines are made (in the background, with everyone else's). */
+		// (Where blades are listed, the pipeline that draws every slot is only for a draw there is no room
+		// to list: it is made too, but nothing waits for it, and until it is there such a draw is left out.)
+		const direct = createGraphicsPipelineAsync( device, { ...options, vertex } ).then( made => {
+
+			this._pipeline = made;
+
+		} );
+		this.ready = grownVertex === null ? direct : createGraphicsPipelineAsync( device, { ...options, label: 'lawn shadows, listed', vertex: grownVertex } ).then( made => {
+
+			this._grown = made;
+
+		} );
 
 		/** The group the scene's shaders read the shadow map, and the shade of solid things, from. */
 		const compare = samplersOf( device ).shadowCompare;
@@ -124,6 +139,13 @@ export class ShadowPass {
 
 	}
 
+	/** True once every pipeline of the pass is made, the one nothing waits for too. */
+	get whole() {
+
+		return this._pipeline !== null;
+
+	}
+
 	/**
 	 * Lists the pass's draws (GrassLayer.planAll): to be handed to `record`. (Apart from it, so that
 	 * the draws of the lawn near can be found their places before those of the far tiles' pictures.)
@@ -133,7 +155,7 @@ export class ShadowPass {
 	 */
 	plan( push, casters, fades, texelSize, lists = null ) {
 
-		return planAll( push, casters, texelSize, fades, this._grown === null ? null : lists );
+		return planAll( push, casters, texelSize, fades, this._listing ? lists : null );
 
 	}
 
@@ -178,22 +200,44 @@ export class ScenePass {
 		const layout = device.createPipelineLayout( { bindGroupLayouts: layouts } );
 		const targets = { layout, colorFormat: SceneColorFormat, depthFormat: SceneDepthFormat, samples };
 
-		this._backdrop = createGraphicsPipeline( device, { label: 'backdrop', ...targets, vertex: shaders.fullscreen, fragment: shaders.backdrop } );
+		this._backdrop = null;
+		this._grass = null;
+		this._grown = null;
 
 		// Blades thinner than a pixel are faded through alpha to coverage instead of flickering.
-		this._grass = createGraphicsPipeline( device, {
-			label: 'grass', ...targets, vertex: shaders.grassVertex, fragment: shaders.grassFragment, topology: 'triangle-strip', alphaToCoverage: true,
+		const grass = { ...targets, fragment: shaders.grassFragment, topology: 'triangle-strip', alphaToCoverage: true };
+
+		/** Resolves once the pass's pipelines are made (in the background, with everyone else's). */
+		// (As the shadows' are: where blades are listed, nothing waits for the pipeline that draws every slot.)
+		const direct = createGraphicsPipelineAsync( device, { label: 'grass', ...grass, vertex: shaders.grassVertex } ).then( made => {
+
+			this._grass = made;
+
 		} );
-		this._grown = ! shaders.grassGrownVertex ? null : createGraphicsPipeline( device, {
-			label: 'grass, listed', ...targets, vertex: shaders.grassGrownVertex, fragment: shaders.grassFragment, topology: 'triangle-strip', alphaToCoverage: true,
+		this.ready = Promise.all( [
+			createGraphicsPipelineAsync( device, { label: 'backdrop', ...targets, vertex: shaders.fullscreen, fragment: shaders.backdrop } ),
+			! shaders.grassGrownVertex ? direct : createGraphicsPipelineAsync( device, { label: 'grass, listed', ...grass, vertex: shaders.grassGrownVertex } ),
+		] ).then( ( [ backdrop, grown ] ) => {
+
+			this._backdrop = backdrop;
+			if ( shaders.grassGrownVertex ) this._grown = grown;
+
 		} );
+		this._listing = !! shaders.grassGrownVertex;
+
+	}
+
+	/** True once every pipeline of the pass is made, the one nothing waits for too. */
+	get whole() {
+
+		return this._grass !== null && this._backdrop !== null;
 
 	}
 
 	/** Lists the pass's draws of blades (GrassLayer.planAll): to be handed to `record`. */
 	plan( push, runs, fades, lists = null ) {
 
-		return planAll( push, runs, 0, fades, this._grown === null ? null : lists );
+		return planAll( push, runs, 0, fades, this._listing ? lists : null );
 
 	}
 

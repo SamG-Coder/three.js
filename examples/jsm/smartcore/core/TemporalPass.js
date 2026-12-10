@@ -5,6 +5,9 @@ import { createBindGroupLayout, createShaderModule, loadShader } from '../engine
 /** The format of what is gathered: the picture's colours, as light (not encoded), in floating point - so that a little of a frame at a time adds up. */
 export const GatheredFormat = 'rgba16float';
 
+/** The picture for the screen: bytes, encoded (sRGB) as they are written through a view that encodes them. */
+export const ShownFormat = 'rgba8unorm', ShownViewFormat = 'rgba8unorm-srgb';
+
 /** How much of each frame goes into the result while the view is still: a tenth, so about ten frames are gathered. */
 const Share = 0.1;
 
@@ -65,7 +68,7 @@ export class TemporalPass {
 		pass._layout = createBindGroupLayout( device, 0, [ source ] );
 		pass._pipeline = createGraphicsPipeline( device, {
 			label: 'temporal', layout: device.createPipelineLayout( { bindGroupLayouts: [ pass._layout ] } ),
-			vertex, fragment: await createShaderModule( device, source, 'temporal.frag' ), colorFormat: GatheredFormat,
+			vertex, fragment: await createShaderModule( device, source, 'temporal.frag' ), colorFormat: GatheredFormat, moreColorFormats: [ ShownViewFormat ],
 		} );
 		return pass;
 
@@ -77,7 +80,7 @@ export class TemporalPass {
 	 * @param {GPUTexture} picture - Each frame's picture, as the camera made it.
 	 * @param {GPUTexture} depth - The scene's depth.
 	 */
-	setSource( picture, depth ) {
+	setSource( picture, depth, pictureView = picture.createView() ) {
 
 		const layout = this._layout;
 		const size = [ picture.width, picture.height ];
@@ -88,13 +91,17 @@ export class TemporalPass {
 			label, size, format: GatheredFormat,
 			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
 		} );
-		this._textures = [ make( 'gathered 0' ), make( 'gathered 1' ), make( 'gathered picture' ) ];
-		this._views = this._textures.map( texture => texture.createView() );
+		// (The picture for the screen is written with each frame's result, in the same pass: ready to be shown as it is.)
+		this._textures = [ make( 'gathered 0' ), make( 'gathered 1' ), this.device.createTexture( {
+			label: 'gathered picture', size, format: ShownFormat, viewFormats: [ ShownViewFormat ],
+			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+		} ) ];
+		this._views = [ this._textures[ 0 ].createView(), this._textures[ 1 ].createView(), this._textures[ 2 ].createView( { format: ShownViewFormat } ) ];
 		this._groups = [ 0, 1 ].map( from => this.device.createBindGroup( {
 			label: 'temporal', layout,
 			entries: [
 				{ binding: 0, resource: { buffer: this._block.buffer } },
-				{ binding: 1, resource: picture.createView() },
+				{ binding: 1, resource: pictureView },
 				{ binding: 2, resource: this._views[ from ] },
 				{ binding: 34, resource: samplersOf( this.device ).linearClamp },
 				{ binding: 3, resource: depth.createView() },
@@ -105,7 +112,7 @@ export class TemporalPass {
 
 	}
 
-	/** The gathered picture: light, not encoded (GatheredFormat). */
+	/** The gathered picture, for the screen: bytes, encoded (ShownFormat). */
 	get picture() {
 
 		return this._textures[ 2 ];
@@ -153,12 +160,11 @@ export class TemporalPass {
 		this._block.write( data );
 
 		const from = this._at, to = 1 - from;
-		const pass = encoder.beginRenderPass( { label: 'temporal', colorAttachments: [ { view: this._views[ to ], loadOp: 'clear', storeOp: 'store' } ] } );
+		const pass = encoder.beginRenderPass( { label: 'temporal', colorAttachments: [ { view: this._views[ to ], loadOp: 'clear', storeOp: 'store' }, { view: this._views[ 2 ], loadOp: 'clear', storeOp: 'store' } ] } );
 		pass.setPipeline( this._pipeline );
 		pass.setBindGroup( 0, this._groups[ from ] );
 		pass.draw( 3, 1, 0, 0 );
 		pass.end();
-		encoder.copyTextureToTexture( { texture: this._textures[ to ] }, { texture: this._textures[ 2 ] }, this._size );
 
 		this._at = to;
 		this._last = { viewProjection, position: [ ...position ] };

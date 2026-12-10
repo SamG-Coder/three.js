@@ -146,7 +146,12 @@
 
 				} );
 
-				const renderer = new THREE.WebGPURenderer( { device, antialias: false } );
+				// three.js puts the picture on screen, and nothing else: no depth, nothing see-through, and
+				// no conversion of colours - the picture's bytes are encoded for the screen already, so they
+				// go to it in one pass. (Left to convert them, three.js draws into an image of its own first,
+				// the size of the window, and from that to the screen.)
+				const renderer = new THREE.WebGPURenderer( { device, antialias: false, depth: false, stencil: false, alpha: false } );
+				renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 				renderer.setPixelRatio( 1 );
 				const fixed = number( 'width' ) !== null && number( 'height' ) !== null;
 				const size = () => fixed ? { width: number( 'width' ), height: number( 'height' ) } : { width: window.innerWidth, height: window.innerHeight };
@@ -281,7 +286,7 @@
 
 					shown?.dispose();
 					shown = new THREE.ExternalTexture( core.picture );
-					shown.colorSpace = core.pictureIsLinear ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace;
+					shown.colorSpace = THREE.NoColorSpace;
 					shown.generateMipmaps = false;
 					shown.minFilter = shown.magFilter = THREE.LinearFilter;
 					material.colorNode = texture( shown, uv() );
@@ -393,7 +398,7 @@
 				} );
 
 				// For looking in from outside (tests, stills).
-				window.smartcore = { core, camera, sun, weather, lawn, wind, clock, land, view, errors, frames: 0 };
+				window.smartcore = { core, camera, sun, weather, lawn, wind, clock, land, view, errors, renderer, quad, frames: 0 };
 
 			}
 

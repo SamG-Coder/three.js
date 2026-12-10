@@ -183,6 +183,9 @@ export class LawnRenderer {
 		lawn._farScenePass = FarTilesModule.samplesFor( samples ) === samples
 			? lawn._scenePass
 			: new ScenePass( device, sceneLayouts, sceneShaders, FarTilesModule.samplesFor( samples ) );
+		// (Every pipeline is made in the background, side by side: wait for them all.)
+		await Promise.all( [ lawn._shadowPass.ready, lawn._scenePass.ready, lawn._farShadowPass.ready, lawn._farScenePass.ready, lawn._lists?.ready ] );
+
 		lawn._farJobs = [];
 		lawn._farListing = new FarListing();
 
@@ -567,6 +570,10 @@ export class LawnRenderer {
 
 		}
 
+		// (Every slot of a swatch's square is drawn, as the original draws it - too many to list: by the
+		// pipelines nothing waited for at the start, so the swatches wait until those are there.)
+		if ( ! this._shadowPass.whole || ! this._scenePass.whole ) return;
+
 		const Height = 10;
 		const half = 0.5 * Swatches.Drawn;
 		const TileSize = GrassFieldModule.TileSize;
@@ -610,7 +617,6 @@ export class LawnRenderer {
 		block.write( uniforms.f32 );
 
 		this._lawnMapPass.record( encoder, frameGroup );
-		// (Every slot of a swatch's square is drawn, as the original draws it: fourteen frames, and too many slots to list.)
 		this._shadowPass.record( encoder, frame, this._bakeLawn, this._shadowPass.plan( this._push, field.shadowCasters, Fades.None, shadow.texelSize ) );
 		this._scenePass.record( encoder, frame, this._bakeLawn, this._shadowPass.sampleGroup, this._sky, target, this._scenePass.plan( this._push, field.view, Fades.None ), false );
 		swatches.resolve( encoder );

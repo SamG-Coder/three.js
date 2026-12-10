@@ -20,14 +20,39 @@
 
 const cache = new Map();
 
+// Where the port lies, and - where it has been published with one - all its shaders in one file:
+// `shaders.bundle.json` beside its folders, each shader's text by its path from there. One request
+// instead of one for every file and include; without it (as the sources lie in a checkout) each is fetched.
+const root = new URL( '../', import.meta.url ).href;
+let bundle = null;
+
+function bundled() {
+
+	if ( bundle === null ) {
+
+		bundle = fetch( new URL( 'shaders.bundle.json', root ) ).then( response => response.ok ? response.json() : null ).catch( () => null );
+
+	}
+
+	return bundle;
+
+}
+
 async function fetchText( url ) {
 
 	if ( ! cache.has( url ) ) {
 
-		cache.set( url, fetch( url, { cache: 'no-cache' } ).then( response => {
+		cache.set( url, bundled().then( texts => {
 
-			if ( ! response.ok ) throw new Error( `Shader not found: ${ url }` );
-			return response.text();
+			const text = url.startsWith( root ) ? texts?.[ url.slice( root.length ) ] : undefined;
+			if ( text !== undefined ) return text;
+
+			return fetch( url, { cache: 'no-cache' } ).then( response => {
+
+				if ( ! response.ok ) throw new Error( `Shader not found: ${ url }` );
+				return response.text();
+
+			} );
 
 		} ) );
 

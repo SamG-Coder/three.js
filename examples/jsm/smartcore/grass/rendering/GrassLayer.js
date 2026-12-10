@@ -253,6 +253,7 @@ export function drawAll( pass, frameGroup, draws, direct, grown = null, lists = 
 	for ( const draw of draws ) {
 
 		const pipeline = draw.listed === null ? direct : grown;
+		if ( pipeline === null ) continue;   // (not made yet: see the passes)
 
 		if ( pipeline !== bound ) {
 
