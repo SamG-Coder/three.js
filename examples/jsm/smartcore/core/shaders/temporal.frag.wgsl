@@ -64,6 +64,14 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
         }
     }
 
+    // The sky is taken as it is: its clouds drift and change from frame to frame, which nothing here
+    // knows of, and gathered over the frames they would trail behind themselves; and it is smooth already.
+    if (depth >= 1.0)
+    {
+        out.outColour = vec4f(now, 1.0);
+        return out;
+    }
+
     // Where that spot was in the last frame's view.
     let world = temporal.toWorld * vec4f(inUv * 2.0 - 1.0, depth, 1.0);
     let before = temporal.toLastClip * vec4f(world.xyz / world.w, 1.0);
