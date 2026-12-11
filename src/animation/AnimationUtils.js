@@ -267,6 +267,24 @@ function makeClipAdditive( targetClip, referenceFrame = 0, referenceClip = targe
 	const numTracks = referenceClip.tracks.length;
 	const referenceTime = referenceFrame / fps;
 
+	// Index once, keeping the first matching track for duplicate names and types.
+	const tracksByType = new Map();
+
+	for ( const track of targetClip.tracks ) {
+
+		let tracks = tracksByType.get( track.ValueTypeName );
+
+		if ( tracks === undefined ) {
+
+			tracks = new Map();
+			tracksByType.set( track.ValueTypeName, tracks );
+
+		}
+
+		if ( ! tracks.has( track.name ) ) tracks.set( track.name, track );
+
+	}
+
 	// Make each track's values relative to the values at the reference frame
 	for ( let i = 0; i < numTracks; ++ i ) {
 
@@ -277,12 +295,7 @@ function makeClipAdditive( targetClip, referenceFrame = 0, referenceClip = targe
 		if ( referenceTrackType === 'bool' || referenceTrackType === 'string' ) continue;
 
 		// Find the track in the target clip whose name and type matches the reference track
-		const targetTrack = targetClip.tracks.find( function ( track ) {
-
-			return track.name === referenceTrack.name
-				&& track.ValueTypeName === referenceTrackType;
-
-		} );
+		const targetTrack = tracksByType.get( referenceTrackType )?.get( referenceTrack.name );
 
 		if ( targetTrack === undefined ) continue;
 
