@@ -1,4 +1,6 @@
 import { BufferGeometry } from '../../../../src/core/BufferGeometry.js';
+import { InterleavedBuffer } from '../../../../src/core/InterleavedBuffer.js';
+import { InterleavedBufferAttribute } from '../../../../src/core/InterleavedBufferAttribute.js';
 
 import {
 	BufferAttribute,
@@ -413,6 +415,29 @@ export default QUnit.module( 'Core', () => {
 
 		} );
 
+		QUnit.test( 'computeTangents handles shared vertices, reversed UVs and unused vertices', ( assert ) => {
+
+			const geometry = new BufferGeometry();
+			geometry.setIndex( [ 0, 1, 2, 2, 1, 3 ] );
+			geometry.setAttribute( 'position', new BufferAttribute( new Float32Array( [
+				0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 2, 2, 0
+			] ), 3 ) );
+			geometry.setAttribute( 'uv', new BufferAttribute( new Float32Array( [
+				0, 0, 1, 0, 0, - 1, 1, - 1, 0, 0
+			] ), 2 ) );
+			geometry.computeVertexNormals();
+			geometry.computeTangents();
+
+			const tangent = geometry.attributes.tangent;
+			assert.deepEqual( Array.from( tangent.array.slice( 4, 8 ) ), [ 1, 0, 0, - 1 ] );
+			assert.deepEqual( Array.from( tangent.array.slice( 16 ) ), [ 0, 0, 0, 0 ] );
+
+			geometry.attributes.uv.array.fill( 0 );
+			geometry.computeTangents();
+			assert.deepEqual( Array.from( tangent.array.slice( 4, 8 ) ), [ 0, 1, 0, 1 ], 'Degenerate UV fallback' );
+
+		} );
+
 		QUnit.test( 'computeVertexNormals', ( assert ) => {
 
 			// get normals for a counter clockwise created triangle
@@ -458,6 +483,24 @@ export default QUnit.module( 'Core', () => {
 				assert.ok( ! normals[ i ], 'normals can\'t be calculated which is good' );
 
 			}
+
+		} );
+
+		QUnit.test( 'computeVertexNormals clears only the normal components', ( assert ) => {
+
+			const geometry = new BufferGeometry();
+			geometry.setIndex( [ 0, 1, 2 ] );
+			geometry.setAttribute( 'position', new BufferAttribute( new Float32Array( [
+				0, 0, 0, 1, 0, 0, 0, 1, 0
+			] ), 3 ) );
+
+			const data = new InterleavedBuffer( new Float32Array( [
+				1, 1, 1, 5, 1, 1, 1, 6, 1, 1, 1, 7
+			] ), 4 );
+			geometry.setAttribute( 'normal', new InterleavedBufferAttribute( data, 3, 0 ) );
+			geometry.computeVertexNormals();
+
+			assert.deepEqual( Array.from( data.array ), [ 0, 0, 1, 5, 0, 0, 1, 6, 0, 0, 1, 7 ] );
 
 		} );
 
