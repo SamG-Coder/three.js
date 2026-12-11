@@ -103,6 +103,14 @@ export const FadeSeconds = 0.4;
  * About how many blades a frame draws into pictures (GrassLayer's farInstances): a couple of
  * milliseconds; and while tiles in view have no picture at all, more.
  */
+/**
+ * (Not in the original.) A tile is cut in four as the camera nears it, and its four parts have no
+ * pictures then: they came in late, one by one, and making them all at once held the frame up. So
+ * the parts' pictures are made ahead, from when the camera is within this many times the distance
+ * the tile is cut at - with what time the frame has to spare - and are there when it is cut.
+ */
+const AheadOfCut = 1.2;
+
 const Budget = 1_500_000;
 const FillBudget = 3_000_000;
 
@@ -407,6 +415,7 @@ export class FarTiles {
 		this._ground = new Map();
 		this._leaves = [];
 		this._wanted = [];
+		this._ahead = [];
 		this._nearness = 4;
 		this._frame = 0;
 		this._now = 0;
@@ -516,6 +525,7 @@ export class FarTiles {
 		jobs.length = 0;
 		this._leaves.length = 0;
 		this._wanted.length = 0;
+		this._ahead.length = 0;
 		this._settle();
 
 		// The tiles in view, or nearly: cut in four, from the largest down, while near.
@@ -576,6 +586,30 @@ export class FarTiles {
 			const sun = angle( picture.toSun, toSun ) / ( this.relit ? MostSunMoveRelit : MostSunMove );
 			const stale = Math.max( turn, Math.max( nearer, sun ) );
 			if ( stale > 1 && seen ) this._wanted.push( { key, order: - stale } );
+
+		}
+
+		// The four parts of the tiles soon to be cut: wanted after whatever is in view with no picture, and
+		// before pictures only out of date. (Those there are, are kept: counted as shown.)
+		for ( const key of this._ahead ) {
+
+			if ( ! this._pictures.has( key.id ) ) continue;   // (its own first)
+
+			for ( let n = 0; n < 4; n ++ ) {
+
+				const part = key.child( n );
+				const ground = this._groundOf( part, land );
+				if ( ! ground.known ) continue;
+
+				const side = part.side, minX = part.x * side, minZ = part.z * side;
+				if ( ! around.sees( minX, ground.low - 1, minZ, minX + side, ground.high + 1, minZ + side ) ) continue;
+
+				const picture = this._pictures.get( part.id );
+				if ( picture !== undefined ) { picture.lastShown = this._frame; continue; }
+
+				this._wanted.push( { key: part, order: - 1e5 + Math.hypot( eye[ 0 ] - minX - 0.5 * side, eye[ 2 ] - minZ - 0.5 * side ) } );
+
+			}
 
 		}
 
@@ -666,6 +700,7 @@ export class FarTiles {
 		if ( ! cut && ! waiting ) {
 
 			this._leaves.push( { key, quiet } );
+			if ( key.size > 0 && ! quiet && nearest < AheadOfCut * this._nearness * side ) this._ahead.push( key );   // soon to be cut
 			return;
 
 		}
