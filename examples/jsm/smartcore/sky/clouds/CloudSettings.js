@@ -53,6 +53,20 @@ export class CloudSettings {
 		/** World size of one repeat of the weather map in metres. */
 		this.weatherTile = 60000;
 
+		/**
+		 * (Not in the original.) How closed over the sky is, 0 to 1. At 0 the layer is as the weather leaves it: fields of
+		 * cloud with clear sky between, however much of it there is. At 1 there is cloud over every spot - thin and
+		 * bright where there was a gap, thick and dark where there was a heap - and the air under it lies in its shade.
+		 */
+		this.overcast = 0;
+
+		/**
+		 * Share of the sunlight falling on a cloud that comes out of its base as soft white light: what lights the
+		 * ground in a cloud's shadow, and all of it under a sky closed over. (In the original always a quarter;
+		 * a thin layer lets more through.)
+		 */
+		this.glow = 0.25;
+
 		// ---- High (thin) layer -----------------------------------------------------------------
 
 		/** Altitude of the cirrus sheet in metres. */

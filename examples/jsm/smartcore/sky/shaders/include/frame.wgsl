@@ -24,7 +24,8 @@ struct FrameUniforms
     detailDrift: vec4f,     // xyz = offset of the detail noise (m)
 
     // Weather map
-    weather: vec4f,         // x = coverage, y = cloud type, z = map tile (m)
+    weather: vec4f,         // x = coverage, y = cloud type, z = map tile (m),
+                            // w = (not in the original) how closed the sky is, 0 to 1: under a sky closed over, no column is without cloud, and the air below it is in its shade
     coverageDrift: vec4f,   // xy = offset of coverage field A, zw = offset of coverage field B (map tiles)
 
     // High cloud layer
@@ -32,7 +33,8 @@ struct FrameUniforms
     highDrift: vec4f,       // xy = offset of the high cloud pattern (m)
 
     // Ground light maps (see ground_light.comp)
-    groundLight: vec4f,     // xy = world position of the maps' centre (m), z = length of their side (m)
+    groundLight: vec4f,     // xy = world position of the maps' centre (m), z = length of their side (m),
+                            // w = share of the sunlight falling on a cloud that comes out of its base as soft white light
 
     // ---- Temporal: how this frame relates to the previous one ----
 

@@ -45,9 +45,12 @@ const At = {
 	bake: 468,              // x = 1 while a swatch is drawn, y = half the side of the square drawn (m)
 	capture: 472,           // while a far tile's picture is drawn: x = 1, yz = how far off the middle of the view its middle is, w = detail scale; otherwise x = 0, yz = the camera's jitter
 	farTiles: 476,          // x = where the lawn drawn every frame ends (m); y = side of the smallest far tile (m), z = how many sizes, w = how far the tiles reach (m), 0 if none is shown
+	water: 480,             // (not in the original) x = how fast a stream's water runs (m/s), y = how much of the sky is cloud, z = how much of the white of broken water shows
+	waterAbsorbs: 484,      // xyz = how quickly water takes each colour out of the light that passes through it (1/m)
+	waterBody: 488,         // xyz = the colour of the light water scatters back, as a share of the light arriving
 };
 
-const Words = 480;
+const Words = 492;
 
 export class FrameUniforms {
 

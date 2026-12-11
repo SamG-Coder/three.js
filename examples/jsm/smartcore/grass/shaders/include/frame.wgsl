@@ -67,6 +67,13 @@ struct FrameUniforms
     farTiles: vec4f,           // x = where the lawn drawn every frame ends (m), and the far tiles' pictures are shown from;
                                // y = side of the smallest far tile (m), z = how many sizes there are, w = how far the tiles reach (m),
                                // 0 if none is shown. While a picture is drawn: x = its far distance along its view (m)
+
+    // (Not in the original.) The water (backdrop.frag.wgsl)
+    water: vec4f,              // x = how fast a stream's water runs where it falls gently (m/s): 0, and water moves with the wind alone;
+                               // y = how much of the sky is cloud, 0 to 1: what water mirrors where the sky's picture does not reach;
+                               // z = how much of the white of broken water shows, 0 to 1
+    waterAbsorbs: vec4f,       // xyz = how quickly it takes each colour out of the light that passes through it (1/m)
+    waterBody: vec4f,          // xyz = the colour of the light it scatters back, as a share of the light arriving
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

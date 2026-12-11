@@ -21,7 +21,8 @@ struct CameraConstants
     veil: vec4f,      // rgb = veiling glare in full sun (see tonemap.glsl), a = exposure in full sun
     metering: vec4f,  // xy = where the camera stands in the ground-light maps, z = sine of the sun's
                       // height, w = how far the exposure follows the light (0 = not at all)
-    sampling: vec4f,  // x = how many times larger each way the scene is than the picture on screen
+    sampling: vec4f,  // x = how many times larger each way the scene is than the picture on screen,
+                      // y = (not in the original) how vivid the picture is made: 0 = as it is
 }
 
 @group(0) @binding(15) var<uniform> camera: CameraConstants;
@@ -50,6 +51,20 @@ fn main(@builtin(position) gl_FragCoord: vec4f) -> @location(0) vec4f
         }
     }
 
-    let outColour = vec4f(addGlare(sum / f32(samples * scale * scale), camera.veil.rgb), 1.0);
+    var colour = addGlare(sum / f32(samples * scale * scale), camera.veil.rgb);
+
+    // (Not in the original.) As a phone's camera does with a dull day: what has some colour is given more -
+    // the more, the less it has - and what is grey stays grey.
+    if (camera.sampling.y > 0.0)
+    {
+        let grey = dot(colour, vec3f(0.2126, 0.7152, 0.0722));
+        let most = max(colour.r, max(colour.g, colour.b));
+        let least = min(colour.r, min(colour.g, colour.b));
+        let coloured = (most - least) / max(most, 1e-4);
+        // (what is all but grey - cloud, water - is left alone: a trace of colour in it would be made a tint)
+        colour = clamp(grey + (colour - grey) * (1.0 + camera.sampling.y * (1.0 - coloured) * sstep(0.08, 0.35, coloured)), vec3f(0.0), vec3f(1.0));
+    }
+
+    let outColour = vec4f(colour, 1.0);
     return outColour;
 }

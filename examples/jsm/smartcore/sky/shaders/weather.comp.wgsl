@@ -68,6 +68,12 @@ fn main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3u)
                   * mix(SCATTER_THIN, SCATTER_FULL, sstep(0.4, 0.6, swell));
     coverage = max(coverage, scattered);
 
+    // (Not in the original.) A sky closed over: no gap is left clear. Where the fields leave one the layer
+    // is thin - thinner here, a little thicker there, by the kilometre - and it is those thin places that
+    // are bright from below; the heaps stay as thick as they were, and dark.
+    let thin = mix(0.76, 0.86, sstep(0.3, 0.7, swell)) + 0.05 * (clumps - 0.5);
+    coverage = mix(coverage, max(coverage, thin), frame.weather.w);
+
     // Cloud type varies over very large regions and, more strongly, from one kilometre-sized
     // heap to the next: those heaps are the thick lumps that look grey from below. Within a
     // field the centre is also taller than the edges, which stay a thin, finely textured sheet.

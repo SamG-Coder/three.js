@@ -120,13 +120,13 @@ export const SceneUniforms = {
 		set( SceneUniforms.ShapeDrift, ...weather.shapeDrift, 0 );
 		set( SceneUniforms.DetailDrift, ...weather.detailDrift, 0 );
 
-		set( SceneUniforms.Weather, clouds.coverage, clouds.cloudType, clouds.weatherTile, 0 );
+		set( SceneUniforms.Weather, clouds.coverage, clouds.cloudType, clouds.weatherTile, clouds.overcast ?? 0 );
 		set( SceneUniforms.CoverageDrift, weather.coverageDriftA[ 0 ], weather.coverageDriftA[ 1 ], weather.coverageDriftB[ 0 ], weather.coverageDriftB[ 1 ] );
 
 		set( SceneUniforms.HighClouds, clouds.highAltitude, clouds.cirrusAmount, clouds.rippleAmount, clouds.highTile );
 		set( SceneUniforms.HighDrift, weather.highDrift[ 0 ], weather.highDrift[ 1 ], 0, 0 );
 
-		set( SceneUniforms.GroundLight, groundLightCentre[ 0 ], groundLightCentre[ 1 ], AreaSize, 0 );
+		set( SceneUniforms.GroundLight, groundLightCentre[ 0 ], groundLightCentre[ 1 ], AreaSize, clouds.glow ?? 0.25 );
 
 		return scene;
 

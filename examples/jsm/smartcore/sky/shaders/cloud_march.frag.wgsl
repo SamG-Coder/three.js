@@ -20,6 +20,6 @@ fn main(inputs: CloudFrameInputs) -> @location(0) vec4f
     let clouds = marchClouds(origin, direction, frameCloudLight(), jitter);
 
     let clearSky = textureSampleLevel(skyView, skyViewSampler, skyViewUv(direction), 0.0).rgb;
-    let outCloudLayer = packCloudLayer(clouds.scattered, clouds.transmittance, clouds.distance, clearSky, origin, direction);
+    let outCloudLayer = packCloudLayer(clouds.scattered, clouds.transmittance, clouds.distance, clearSky, origin, direction, vec4f(lightUnderCloud(frameCloudLight()), frame.weather.w));
     return outCloudLayer;
 }

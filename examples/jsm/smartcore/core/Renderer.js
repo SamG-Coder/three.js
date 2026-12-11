@@ -182,6 +182,13 @@ export class Renderer {
 
 	}
 
+	/** (Not in the original.) The water, to be changed as wanted: how fast streams run, how clear it is, what it scatters back (LawnRenderer.water). */
+	get water() {
+
+		return this._lawn.water;
+
+	}
+
 	/** The way to the sun as the lawn has it this frame (it follows the sun in small steps), and the maps of the light on the ground. */
 	get lawnSun() {
 

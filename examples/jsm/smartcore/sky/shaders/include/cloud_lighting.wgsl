@@ -89,6 +89,25 @@ fn computeCloudLight() -> CloudLight
     return light;
 }
 
+// (Not in the original.) Light that has lost its direction gets through cloud of optical depth d as
+// 1 / (1 + DIFFUSE_DEPTH * d): half of it through a depth of 1 / DIFFUSE_DEPTH. And how much of the
+// sunlight scattered straight towards the eye is still counted under a sky closed over, where most of
+// that is in the light above already.
+const DIFFUSE_DEPTH: f32 = 0.11;
+const CLOSED_SUN: f32 = 0.35;
+
+// (Share of the sunlight falling on a cloud that comes out of its base as soft white light: frame.groundLight.w.
+// In the original always 0.25.)
+
+// (Not in the original.) The light in the air under a sky closed over, as the radiance of a white card
+// lying in it: what comes down through the layer, and what the ground gives back of that.
+fn lightUnderCloud(light: CloudLight) -> vec3f
+{
+    // (the sun's light, gone white in the cloud, and the blue of the sky above it that comes through with it)
+    let down = dot(light.sun, vec3f(0.2126, 0.7152, 0.0722)) * max(light.sunDirection.y, 0.0) * frame.groundLight.w / PI + light.skyAmbient * 0.45;
+    return down * (1.0 + GROUND_ALBEDO);
+}
+
 fn henyeyGreenstein(mu: f32, g: f32) -> f32
 {
     let g2 = g * g;
@@ -172,5 +191,14 @@ fn cloudRadiance(position: vec3f, viewDistance: f32, mu: f32, light: CloudLight)
 {
     let opticalDepth = sunOpticalDepth(position, light.sunDirection, viewDistance);
     let sunlight = light.sun * sunScattering(opticalDepth, mu) * iridescence(mu, opticalDepth);
-    return sunlight + cloudAmbient(cloudHeightFraction(position.y), light);
+    let open = sunlight + cloudAmbient(cloudHeightFraction(position.y), light);
+
+    // (Not in the original.) Under a sky closed over, no part of the layer's underside sees the sky or
+    // sunlit ground: what lights it is the light that has come down through the cloud above it - scattered
+    // so often that it has no direction left, and the less of it the more cloud it came through - and the
+    // little the shaded ground gives back. So the heaps are dark underneath and the thin places bright.
+    let above = (vec3f(dot(light.sun, vec3f(0.2126, 0.7152, 0.0722))) * max(light.sunDirection.y, 0.0) / PI + light.skyAmbient) / (1.0 + DIFFUSE_DEPTH * opticalDepth);
+    let below = GROUND_ALBEDO * lightUnderCloud(light);
+    let closed = 0.5 * (above + below) + sunlight * CLOSED_SUN;
+    return mix(open, closed, frame.weather.w);
 }

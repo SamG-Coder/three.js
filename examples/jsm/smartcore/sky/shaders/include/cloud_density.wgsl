@@ -82,6 +82,14 @@ const DETAIL_FADE_END: f32 = 40000.0;
 // Largest distance (m) the shape noise lookup is bent by the weather map.
 const SHAPE_BEND: f32 = 800.0;
 
+// (Not in the original.) The sheet that lies over a sky closed over: how far up the layer it begins,
+// and how dense it is (as the body of a cloud is BODY_DENSITY).
+// How much of the layer's height its underside rises and falls by, under a sky closed over.
+const BASE_RELIEF: f32 = 0.24;
+
+const SHEET_FROM: f32 = 0.74;
+const SHEET_DENSITY: f32 = 0.9;
+
 // What the main layer looks like in one column of sky, read from the weather map.
 struct CloudColumn
 {
@@ -113,7 +121,12 @@ fn cloudShape(position: vec3f, column: CloudColumn, heightFraction: f32, billows
     var cloudiness = remap(shape.r, lumps - 1.0, 1.0, 0.0, 1.0);
     cloudiness = saturate(remap(cloudiness, SHAPE_FLOOR, SHAPE_CEILING, 0.0, 1.0));
 
-    *profile = cloudHeightProfile(heightFraction, column.type_);
+    // (Not in the original, where a layer that covers the sky has a level underside.) Under a sky closed
+    // over the underside hangs in pouches, a few hundred metres across: the cloud begins higher up
+    // between the lumps of the shape.
+    let height = heightFraction - frame.weather.w * BASE_RELIEF * (1.0 - sstep(0.25, 0.8, lumps)) * (1.0 - 0.6 * shape.r);
+
+    *profile = cloudHeightProfile(height, column.type_);
     return cloudiness * *profile;
 }
 
@@ -183,9 +196,17 @@ fn cloudDensity(position: vec3f, viewDistance: f32) -> f32
     }
 
     let column = sampleCloudColumn(position.xz);
+
+    // (Not in the original.) Under a sky closed over, a sheet of thin cloud lies over all of it at the top
+    // of the layer, a little thicker here than there: what shows between the heaps below it is then not
+    // blue sky but that sheet, white with the light that comes through it.
+    // (Worked out whatever the sky: a branch here is compiled into every one of the many places this is called from.)
+    let sheet = frame.weather.w * SHEET_DENSITY * (1.05 + 0.9 * column.bend.x / SHAPE_BEND)
+              * sstep(SHEET_FROM, SHEET_FROM + 0.06, heightFraction) * (1.0 - sstep(0.93, 0.995, heightFraction));
+
     if (column.coverage < CLOUD_MIN_COVERAGE)
     {
-        return 0.0;
+        return sheet;
     }
 
     var billows: vec3f;
@@ -198,12 +219,12 @@ fn cloudDensity(position: vec3f, viewDistance: f32) -> f32
     let strength = frame.cloudLayer.w * profile;
     if (profile <= 0.0 || cloudiness + 0.5 * strength - threshold <= -CLOUD_REACH)
     {
-        return 0.0; // too far below the threshold for any detail to bring cloud here
+        return sheet; // too far below the threshold for any detail to bring cloud here
     }
 
     let detail = cloudDetail(position, heightFraction, billows, viewDistance);
     let density = cloudDensityFromExcess(cloudiness - detail.folding * strength - threshold, detail.wisps);
 
     // Fade out at the top and bottom of the type's altitude band (matters once the threshold is low).
-    return density * sstep(0.0, BAND_EDGE, profile);
+    return max(density * sstep(0.0, BAND_EDGE, profile), sheet);
 }

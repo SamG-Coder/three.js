@@ -179,6 +179,14 @@ export class LawnRenderer {
 		lawn._reachPass = new ReachPass( device, [ frameLayout, lawnLayout ], modules[ 'fullscreen.vert' ], modules[ 'reach.frag' ] );
 		lawn._overPass = new OverPass( device, modules[ 'fullscreen.vert' ], { code: codes[ 'over.frag' ], module: modules[ 'over.frag' ] }, samples );
 		lawn._shade = null;
+
+		/**
+		 * (Not in the original.) The water: `flow`, how fast a stream runs where it falls gently (m/s; 0: all water is
+		 * still, and moves with the wind alone); `overcast`, how much of the sky is cloud (0 to 1); `foam`, how much of
+		 * the white of broken water shows (0 to 1); `absorbs`, how quickly it takes each colour out of the light passing
+		 * through it (1/m); `body`, the colour of the light it scatters back. As set here: clear, still water.
+		 */
+		lawn.water = { flow: 0, overcast: 0, foam: 0, absorbs: [ 0.48, 0.14, 0.10 ], body: [ 0.010, 0.028, 0.032 ] };
 		lawn._landMetPass = new LandMetPass( device, [ frameLayout, lawnLayout ], modules[ 'land_met.vert' ], modules[ 'land_met.frag' ], land === null ? 256 : land.side );
 		lawn.setSky( sky );
 
@@ -453,6 +461,11 @@ export class LawnRenderer {
 
 		}
 		uniforms.set( 'patching', [ patches.length, 0, 0, 0 ] );
+
+		const water = this.water;
+		uniforms.set( 'water', [ water.flow, water.overcast, water.foam, 0 ] );
+		uniforms.set3( 'waterAbsorbs', water.absorbs, 0 );
+		uniforms.set3( 'waterBody', water.body, 0 );
 
 		// (Not in the original: the far tiles' pictures hold what the ground gives back of the sun's light and of the sky's, and are lit as they are shown.)
 		uniforms.set( 'bake', [ 0, 0, 0, this._far.relit ? 1 : 0 ] );

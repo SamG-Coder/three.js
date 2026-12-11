@@ -7,7 +7,7 @@
 // and LandAroundClient.js talks to it. It also runs as a node:worker_threads Worker.
 //
 // To the worker:
-//   { type: 'init', map: 'biomes' | 'flat', seed, settings, around: { x, y } | null, near: { x, y }, levels, fillNow, slice }
+//   { type: 'init', map: 'biomes' | 'flat' | 'meadow', seed, settings, around: { x, y } | null, near: { x, y }, levels, fillNow, slice }
 //       seed      the number the land is made from (BiomeMap); settings: what differs from WorldSettings' defaults
 //       around    where the camera stands (x east, y south; m). null: a good place to stand near `near`
 //                 (BiomeMap.findLand, as the game starts when not told where)
@@ -35,6 +35,7 @@
 
 import { BiomeMap } from './BiomeMap.js';
 import { FlatMap } from './WorldMap.js';
+import { MeadowMap } from './MeadowMap.js';
 import { LandAround, DefaultLevels, Side, BlockSide, writeArrivals } from './LandAround.js';
 
 let post = null;
@@ -46,6 +47,15 @@ let ticker = null;
 let helpers = [];   // the pool: workers that make blocks for this one, each { worker, job } - job the block it is making, or null
 let helper = false; // true if this worker is one of a pool: it makes the blocks it is asked for, and nothing else
 let heard = 0;   // the number of the last move heard: sent back, so that the other side knows what an answer answers
+
+/** The map an 'init' message asks for. */
+function makeMap( message ) {
+
+	if ( message.map === 'flat' ) return new FlatMap();
+	if ( message.map === 'meadow' ) return new MeadowMap( message.seed ?? 1 );   // (not in the original)
+	return new BiomeMap( message.seed ?? 1, message.settings ?? null );
+
+}
 
 function ask() {
 
@@ -197,7 +207,7 @@ function hear( message ) {
 
 		// One of a pool: the map, and a land only to make blocks with.
 		helper = true;
-		const map = message.map === 'flat' ? new FlatMap() : new BiomeMap( message.seed ?? 1, message.settings ?? null );
+		const map = makeMap( message );
 		land = new LandAround( map, { x: 0, y: 0 }, 1, false );
 
 	} else if ( message.type === 'make' ) {
@@ -207,8 +217,8 @@ function hear( message ) {
 
 	} else if ( message.type === 'init' ) {
 
-		const map = message.map === 'flat' ? new FlatMap() : new BiomeMap( message.seed ?? 1, message.settings ?? null );
-		around = message.around ?? ( map instanceof BiomeMap ? map.findLand( message.near ?? { x: 0, y: 0 } ) : ( message.near ?? { x: 0, y: 0 } ) );
+		const map = makeMap( message );
+		around = message.around ?? ( typeof map.findLand === 'function' ? map.findLand( message.near ?? { x: 0, y: 0 } ) : ( message.near ?? { x: 0, y: 0 } ) );
 		around = { x: Math.fround( around.x ), y: Math.fround( around.y ) };
 		slice = message.slice ?? 8;
 		const levels = message.levels ?? DefaultLevels;

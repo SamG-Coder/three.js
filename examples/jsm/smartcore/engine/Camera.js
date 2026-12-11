@@ -31,6 +31,9 @@ export class Camera {
 		/** Multiplier applied to scene radiance before tone mapping. */
 		this.exposure = 1;
 
+		/** (Not in the original.) How vivid the picture is made, as a phone's camera makes a dull day: 0 = as it is. */
+		this.vivid = 0;
+
 		/**
 		 * How far the picture is moved on the screen this frame, in clip space (2 is the width or height
 		 * of the screen; +y down): a fraction of a pixel, different each frame, for an upscaler that

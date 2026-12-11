@@ -64,7 +64,7 @@ fn main(inputs: CloudFrameInputs) -> @location(0) vec4f
     var color = clearSky + sunDisc(origin, direction);
 
     let high = shadeHighClouds(origin, direction, frameCloudLight());
-    let highLayer = packCloudLayer(high.scattered, high.transmittance, high.distance, clearSky, origin, direction);
+    let highLayer = packCloudLayer(high.scattered, high.transmittance, high.distance, clearSky, origin, direction, vec4f(0.0));
     color = color * highLayer.a + highLayer.rgb;
 
     var mainLayer = textureSampleLevel(cloudLayer, cloudLayerSampler, inUv, 0.0);

@@ -144,8 +144,8 @@ export class PresentPass {
 			SunlitLawn[ 0 ] * veil, SunlitLawn[ 1 ] * veil, SunlitLawn[ 2 ] * veil, camera.exposure,
 			// metering: xy = where the camera stands in the ground-light maps, z = sine of the sun's height, w = how far the exposure follows the light.
 			standing[ 0 ], standing[ 1 ], sunHeight, ExposureFollowsLight * groundShare,
-			// sampling: x = how many times larger each way the scene is than the picture on screen.
-			scale, 0, 0, 0,
+			// sampling: x = how many times larger each way the scene is than the picture on screen; y = (not in the original) how vivid the picture is made.
+			scale, camera.vivid ?? 0, 0, 0,
 		] );
 
 		if ( this._ownConstants && this._constants.count >= this._constants.capacity ) this._constants.reset();

@@ -47,6 +47,20 @@ const LAND_HAZE_DISTANCE: f32 = 16000.0;
 const MIST_DISTANCE: f32 = 14000.0;  // how far one sees through it along the ground (m)
 const MIST_HEIGHT: f32 = 450.0;      // the height over which it thins to a third (m)
 
+// (Not in the original, where it is always the sky without its clouds.) What far land fades into through
+// the air: the blue of the sky that way on a clear day; under a sky closed over (frame.water.y), the grey
+// light that comes down through the cloud, which is all that lights the air.
+fn airTowards(direction: vec3f) -> vec3f
+{
+    let clear = clearSkyIn(direction);
+    if (frame.water.y <= 0.0 || (frame.capture.x > 0.5 && frame.bake.z > 0.5))
+    {
+        return clear;
+    }
+
+    return mix(clear, daylightAt(frame.cameraPosition.xz).sky, frame.water.y);
+}
+
 // How much of what lies 'along' metres off, at 'there', comes through the air from 'eye'.
 fn throughAir(eye: vec3f, there: vec3f, along: f32) -> f32
 {
@@ -65,12 +79,13 @@ fn throughAir(eye: vec3f, there: vec3f, along: f32) -> f32
 
 // ---- Water ----
 
-// How quickly water takes each colour out of the light that passes through it (1/m): red first.
-const WATER_ABSORBS: vec3f = vec3f(0.48, 0.14, 0.10);   // (the original: 0.60, 0.30, 0.32 - which leaves deep water grey rather than blue-green)
+// How quickly water takes each colour out of the light that passes through it (1/m): red first -
+// frame.waterAbsorbs. Clear water: 0.48, 0.14, 0.10 (the original: 0.60, 0.30, 0.32 - which leaves deep
+// water grey rather than blue-green). A stream in spate, full of silt: some sevens, and a hand's depth hides its bed.
 
 // The colour of the light the water itself scatters back (as a share of the light arriving): what a
-// deep lake looks like when nothing of its bed shows.
-const WATER_BODY: vec3f = vec3f(0.010, 0.028, 0.032);   // (the original: 0.020, 0.026, 0.018)
+// deep lake looks like when nothing of its bed shows - frame.waterBody. Clear water: 0.010, 0.028, 0.032
+// (the original: 0.020, 0.026, 0.018); silt gives back a good deal more, and brown.
 
 // How much darker the bed is than the same ground dry.
 const WET_BED: f32 = 0.45;
@@ -83,6 +98,17 @@ const WATER_SMOOTH: f32 = 260.0;
 // its clouds, and the light of the whole sky for what the clouds add.
 fn skyOutOfPicture(direction: vec3f, light: Daylight) -> vec3f
 {
+    // (Under a sky closed over there is no blue to see that way, frame.water.y, but cloud: lighter here,
+    // darker there, as the cloud in the picture is - which is what shows the ripples of water looked down on.)
+    if (frame.water.y > 0.0)
+    {
+        let over = direction.xz / max(direction.y, 0.15);
+        let cloud = textureSampleLevel(noiseMap, noiseMapSampler, over * 0.11 + 0.37, 0.0).r;
+        let heaps = textureSampleLevel(noiseMap, noiseMapSampler, over * 0.031 + 0.71, 0.0).g;
+        let closed = light.sky * (0.3 + 1.6 * sstep(0.3, 0.75, 0.6 * cloud + 0.4 * heaps));
+        return mix(mix(light.sky, clearSkyIn(direction), 0.6), closed, frame.water.y);
+    }
+
     return mix(light.sky, clearSkyIn(direction), 0.6);
 }
 
@@ -167,6 +193,88 @@ fn waterHeight(xz: vec2f, footprint: f32) -> f32
          + 0.0022 * fine * (1.0 - sstep(0.07, 0.3, footprint));
 }
 
+// ---- Running water (not in the original, whose water all stands still) ----
+
+// Which way a stream runs at a spot and how fast (xy; m/s), and how much it runs over shallows there (z; 0
+// to 1): told from its surface, which falls the way it runs - and falls most where it is shallow and quick.
+fn waterFlow(xz: vec2f, depth: f32) -> vec3f
+{
+    if (frame.water.x <= 0.0)
+    {
+        return vec3f(0.0);
+    }
+
+    let e = max(2.0 * landSpacing(xz), 0.4);
+    let a = landWithBank(xz + vec2f(e, 0.0));
+    let b = landWithBank(xz - vec2f(e, 0.0));
+    let c = landWithBank(xz + vec2f(0.0, e));
+    let d = landWithBank(xz - vec2f(0.0, e));
+    let fall = vec2f((a.x + a.y) - (b.x + b.y), (c.x + c.y) - (d.x + d.y)) / (2.0 * e);
+    let steep = length(fall);
+    if (steep < 2e-4 || steep > 0.2)
+    {
+        return vec3f(0.0);   // (level water; or a spot the banks' surface is not told of)
+    }
+
+    let quick = sstep(0.006, 0.013, steep);
+    // (slower against the banks, where it is a finger deep)
+    let speed = frame.water.x * (0.6 + 1.3 * quick) * (0.25 + 0.75 * depth / (depth + 0.05));
+    return vec3f(-fall / steep * speed, quick);
+}
+
+// The ripples of running water, as high as they stand (m): some stand where they are, over what lies on
+// the bed, and the rest go with the water.
+fn streamSheet(xz: vec2f, footprint: f32, rough: f32) -> f32
+{
+    let broad = textureSampleLevel(noiseMap, noiseMapSampler, waveSheet(xz, 0.41, 3.1, 0.0), 0.0).r - 0.5;
+    let small = textureSampleLevel(noiseMap, noiseMapSampler, waveSheet(xz, -0.83, 3.7, 0.0), 0.0).g - 0.5;
+    let fine = textureSampleLevel(noiseMap, noiseMapSampler, waveSheet(xz, 1.37, 4.9, 0.0), 0.0).a - 0.5;
+    let boils = textureSampleLevel(noiseMap, noiseMapSampler, waveSheet(xz, 2.3, 9.5, 0.0), 0.0).r - 0.5;
+    return (0.07 * boils * (1.0 - sstep(0.8, 3.0, footprint))
+          + 0.05 * broad * (1.0 - sstep(0.25, 1.0, footprint))
+          + 0.024 * small * (1.0 - sstep(0.07, 0.3, footprint))
+          + 0.007 * fine * (1.0 - sstep(0.025, 0.1, footprint))) * rough;
+}
+
+// How long the water is followed before the ripples that go with it are laid out afresh (s). They are laid
+// out twice, half that time apart, and one fades in as the other fades out: carried further, a pattern
+// would be pulled out of shape where the stream turns or quickens.
+const FLOW_TURN: f32 = 2.6;
+
+fn streamHeight(xz: vec2f, footprint: f32, flow: vec3f) -> f32
+{
+    let rough = 0.55 + 1.3 * flow.z;
+    // (each spot at its own moment of the turn, so that the whole stream does not pulse as one)
+    let own = textureSampleLevel(noiseMap, noiseMapSampler, xz / 37.0, 0.0).g;
+    let turn = frame.timing.x / FLOW_TURN + own * 2.0;
+    let first = fract(turn);
+    let second = fract(turn + 0.5);
+    let carried = streamSheet(xz - flow.xy * FLOW_TURN * (first - 0.5), footprint, rough) * (1.0 - abs(2.0 * first - 1.0))
+                + streamSheet(xz + vec2f(1.9, 3.3) - flow.xy * FLOW_TURN * (second - 0.5), footprint, rough) * (1.0 - abs(2.0 * second - 1.0));
+    let standing = streamSheet(xz * 1.31 + vec2f(7.7, 2.1), footprint, rough);
+    return 0.75 * carried + 0.5 * standing;
+}
+
+// The white of broken water, 0 to 1: where the stream runs quick over its shallows, in streaks the water carries.
+fn streamFoam(xz: vec2f, footprint: f32, flow: vec3f) -> f32
+{
+    if (flow.z <= 0.0 || frame.water.z <= 0.0)
+    {
+        return 0.0;
+    }
+
+    let turn = frame.timing.x / FLOW_TURN + textureSampleLevel(noiseMap, noiseMapSampler, xz / 37.0, 0.0).g * 2.0;
+    let first = fract(turn);
+    let second = fract(turn + 0.5);
+    let a = textureSampleLevel(noiseMap, noiseMapSampler, (xz - flow.xy * FLOW_TURN * (first - 0.5)) / 5.3, 0.0);
+    let b = textureSampleLevel(noiseMap, noiseMapSampler, (xz + vec2f(1.9, 3.3) - flow.xy * FLOW_TURN * (second - 0.5)) / 5.3, 0.0);
+    let churned = mix(b, a, 1.0 - abs(2.0 * first - 1.0));
+    let broken = 0.6 * churned.g + 0.4 * churned.a + 0.25 * (textureSampleLevel(noiseMap, noiseMapSampler, xz / 9.0, 0.0).r - 0.5);
+    let level = mix(0.78, 0.47, flow.z);
+    let soft = 0.06 + 0.5 * sstep(0.05, 0.6, footprint);
+    return frame.water.z * flow.z * sstep(level, level + soft, broken);
+}
+
 // Light leaving a spot of the water's surface towards the camera.
 fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, cover: Cover) -> vec3f
 {
@@ -184,8 +292,23 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
     let footprint = viewDistance * frame.timing.z / flatLooking;
     let step_ = max(0.02, 0.5 * footprint);
     let here = waterHeight(xz, footprint);
-    let slope = vec2f(waterHeight(xz + vec2f(step_, 0.0), footprint) - here, waterHeight(xz + vec2f(0.0, step_), footprint) - here) / step_;
+    var slope = vec2f(waterHeight(xz + vec2f(step_, 0.0), footprint) - here, waterHeight(xz + vec2f(0.0, step_), footprint) - here) / step_;
     let wavy = 0.55 + 0.45 * frame.wind.z;
+
+    // (Not in the original.) Running water is rippled by its running more than by the wind: the wind's
+    // waves, which want room to grow, are small on a stream.
+    let flow = waterFlow(xz, depth);
+    let running = length(flow.xy) > 0.0;
+    var foam = 0.0;
+    if (running)
+    {
+        let fine = max(0.008, 0.5 * footprint);
+        let there = streamHeight(xz, footprint, flow);
+        let run = vec2f(streamHeight(xz + vec2f(fine, 0.0), footprint, flow) - there, streamHeight(xz + vec2f(0.0, fine), footprint, flow) - there) / fine;
+        slope = slope * 0.2 + run / wavy;
+        foam = streamFoam(xz, footprint, flow) * sstep(0.004, 0.03, depth);
+    }
+
     let normal = normalize(vec3f(-slope.x * wavy, 1.0, -slope.y * wavy));
 
     let looking = max(dot(-direction, normal), 0.02);
@@ -207,7 +330,7 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
             let met = leaving + mirrored * reach;
             let up = groundNormal(met.xz);
             let seen = shadeGround(met, max(viewDistance + reach, frame.detail.y), max(dot(-mirrored, up), 0.02), up, coverAt(met.xz));
-            sky = mix(clearSkyIn(mirrored), seen, throughAir(leaving, met, viewDistance + reach));
+            sky = mix(airTowards(mirrored), seen, throughAir(leaving, met, viewDistance + reach));
         }
     }
 
@@ -227,8 +350,8 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
     // (And it darkens as it goes under, over the first hand's breadth of depth - not all at once at the
     // water's edge, which drew a dark line along every bank.)
     let bed = shadeGround(bedAt, max(viewDistance, frame.detail.y + 1.0), looking, vec3f(0.0, 1.0, 0.0), cover) * mix(WET_GROUND, WET_BED, sstep(0.0, 0.08, deep));
-    let through = exp(-WATER_ABSORBS * deep * (1.0 + 1.0 / looking));
-    let body = WATER_BODY * lightOnLevelGround(light) * (1.0 - through);
+    let through = exp(-frame.waterAbsorbs.xyz * deep * (1.0 + 1.0 / looking));
+    let body = frame.waterBody.xyz * lightOnLevelGround(light) * (1.0 - through);
     let under = bed * through + body;
 
     // And the sun on its ripples.
@@ -238,7 +361,8 @@ fn shadeWater(surface: vec3f, direction: vec3f, viewDistance: f32, depth: f32, c
     let glint = pow(max(dot(normal, halfway), 0.0), smooth_) * (smooth_ + 2.0) / 8.0 / looking;
     let sun = light.sun * glint * fresnel * step(0.0, toSun.y);
 
-    return mix(under, sky, fresnel) + sun;
+    // (The white of broken water gives back most of the light that falls on it, whichever way it is seen from.)
+    return mix(mix(under, sky, fresnel) + sun, 0.8 * lightOnLevelGround(light), foam);
 }
 
 @fragment
@@ -320,7 +444,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
         if (shown > 0.0)
         {
             let clear = throughAir(eye, eye + direction * t, t);
-            out.outColour = vec4f(mix(sky, mix(clearSkyIn(direction), plants, clear), shown), 1.0);
+            out.outColour = vec4f(mix(sky, mix(airTowards(direction), plants, clear), shown), 1.0);
             let at = frame.viewProjection * vec4f(eye + direction * t, 1.0);
             out.fragDepth = clamp(at.z / at.w, 0.0, FARTHEST_GROUND_DEPTH);
             return out;
@@ -398,7 +522,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
     var air = sky;
     if (landShaped())
     {
-        air = clearSkyIn(direction);
+        air = airTowards(direction);
     }
     out.outColour = vec4f(mix(air, colour, clear), 1.0);
 

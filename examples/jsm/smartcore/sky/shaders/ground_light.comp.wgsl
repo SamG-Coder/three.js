@@ -21,9 +21,6 @@
 // to the sides of it.
 const SKY_UNDER_CLOUD: f32 = 0.45;
 
-// Share of the sunlight falling on a cloud that comes out of its base as soft white light.
-const CLOUD_GLOW: f32 = 0.25;
-
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3u)
 {
@@ -48,7 +45,7 @@ fn main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3u)
     let sun = frame.sunIlluminance.rgb * atmosphereTransmittance(spot, toSun) * risen;
 
     // Under a cloud the ground loses the sun and part of the blue sky, and gains the cloud's glow.
-    let glow = light.sun * max(toSun.y, 0.0) * CLOUD_GLOW * (1.0 - clear) / PI;
+    let glow = light.sun * max(toSun.y, 0.0) * frame.groundLight.w * (1.0 - clear) / PI;
     let sky = light.skyAmbient * mix(SKY_UNDER_CLOUD, 1.0, clear) + glow;
 
     textureStore(sunOnGround, texel, vec4f(sun * clear / PI, 1.0));

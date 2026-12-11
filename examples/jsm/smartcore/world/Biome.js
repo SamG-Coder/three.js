@@ -174,12 +174,21 @@ Biome.Rock = new Biome( 'Rock', none, none, [ 0.33, 0.31, 0.29 ], 3.5, 0.05,
 Biome.Snow = new Biome( 'Snow', none, none, [ 0.88, 0.90, 0.93 ], 1.2, 0,
 	GroundCover.bare( Soil.Snow ), GroundPatches.None );
 
+// (Not in the original.) A wet meadow in the rains (MeadowMap.js): a thick low mat of broad leaves and
+// creepers with short lush grass through it, nothing dead on it and no ground showing. No climate chooses it.
+Biome.WetMeadow = new Biome( 'Wet meadow', none, none, [ 0.30, 0.52, 0.10 ], 0.2, 0.9,
+	new GroundCover( new SoilCover( Soil.Loam ),
+		grass( { living: 1.00, cover: 1.00, patchiness: 0.4, height: 0.14, tussocks: 0.3 } ),
+		litter( { thatch: 0.04 } ),
+		herbs( { weeds: 1.0, creepers: 0.8 } ) ),
+	patches( { damp: 0.5 } ) );
+
 /** The biomes the climate chooses between. One more row here is one more biome in every world. */
 Biome.Climatic = Object.freeze( [ Biome.IceCap, Biome.Tundra, Biome.Taiga, Biome.ColdSteppe, Biome.Grassland, Biome.Woodland,
 	Biome.Rainforest, Biome.Desert, Biome.Savanna, Biome.Monsoon, Biome.Jungle ] );
 
 /** Every biome, climatic ones first: a biome's place here is the number it is known by in a world's data. */
-Biome.All = Object.freeze( [ ...Biome.Climatic, Biome.Sea, Biome.Beach, Biome.Marsh, Biome.Rock, Biome.Snow ] );
+Biome.All = Object.freeze( [ ...Biome.Climatic, Biome.Sea, Biome.Beach, Biome.Marsh, Biome.Rock, Biome.Snow, Biome.WetMeadow ] );
 
 Biome.All.forEach( ( biome, number ) => {
 

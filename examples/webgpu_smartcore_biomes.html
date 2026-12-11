@@ -29,7 +29,8 @@
 		<div id="info">
 			<a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> webgpu - Smart Core: an endless land made from a seed, each biome with its own grass and ground<br/>
 			Click to look around (Esc gives the mouse back). W A S D walk, Shift runs, Ctrl crouches, Space jumps, F flies (E / Q up / down, wheel = speed)<br/>
-			V view, Z / X weather, 1 - 5 lawn, L lawn on / off, [ ] wind, T / G time of day, P pause, - / = sky slower / faster
+			V view, Z / X weather, 1 - 5 lawn, L lawn on / off, [ ] wind, T / G time of day, P pause, - / = sky slower / faster<br/>
+			<a href="?seed=7">the land</a> | <a href="?scene=monsoon">a stream in the rains</a>
 		</div>
 		<div id="status"></div>
 		<div id="loading" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -58,7 +59,7 @@
 			//
 			// Options, as the original's command line has them: ?seed=7&weather=broken&lawn=patchy&time=15
 			// &timescale=10&paused&fly&eye-height=30&east=0&south=0&yaw=90&pitch=-12&fov=70&exposure=0.3
-			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1&no-weave&no-intro&walk-test=100&run&no-trees&trees=1500&trees-reach=900&no-meshlets
+			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1&no-weave&no-intro&walk-test=100&run&no-trees&trees=1500&trees-reach=900&no-meshlets&scene=monsoon&vivid=0.6
 
 			import * as THREE from 'three/webgpu';
 			import { texture, uv } from 'three/tsl';
@@ -109,6 +110,15 @@
 			// there when the picture comes into focus (&no-intro to do without).
 			const IntroSeconds = 4.5;
 
+			// The scene in the rains (&scene=monsoon): a sky closed over with low grey cloud, heaped and dark underneath
+			// and lighter where it thins; and a stream in spate - quick, rippled, brown with silt.
+			const Monsoon = {
+				weather: new WeatherPreset( 'Monsoon', 1.0, 0.75, 0.032, 9, 35, 0, 0 ),
+				sky: { overcast: 1, glow: 0.5, baseAltitude: 700, topAltitude: 2200, shapeTile: 7000, detailTile: 700, erosion: 0.34 },
+				water: { flow: 0.6, overcast: 1, foam: 1, absorbs: [ 6.0, 6.6, 8.5 ], body: [ 0.075, 0.062, 0.044 ] },
+				time: 12.5, exposure: 0.42, vivid: 0.6, trees: 240, treesReach: 520,
+			};
+
 			const params = new URLSearchParams( location.search );
 			const number = name => params.has( name ) && params.get( name ) !== '' ? Number( params.get( name ) ) : null;
 			const status = document.getElementById( 'status' );
@@ -138,11 +148,15 @@
 
 			async function main() {
 
+				// (Not in the original.) A scene of its own, &scene=monsoon: a wet meadow in the rains, a stream winding
+				// across it under a low grey sky. It has its own map, sky, water and light; every option still applies.
+				const monsoon = [ 'monsoon', 'meadow', 'stream' ].includes( params.get( 'scene' ) ?? '' );
+
 				const options = {
-					map: params.get( 'map' ) ?? 'biomes',
+					map: params.get( 'map' ) ?? ( monsoon ? 'meadow' : 'biomes' ),
 					seed: number( 'seed' ) ?? 1,
-					weather: WeatherPreset.find( params.get( 'weather' ) ?? '' ) ?? WeatherPreset.Scattered,
-					lawn: LawnPreset.find( params.get( 'lawn' ) ?? '' ) ?? LawnPreset.Parched,
+					weather: WeatherPreset.find( params.get( 'weather' ) ?? '' ) ?? ( monsoon ? Monsoon.weather : WeatherPreset.Scattered ),
+					lawn: LawnPreset.find( params.get( 'lawn' ) ?? '' ) ?? ( monsoon ? LawnPreset.Meadow : LawnPreset.Parched ),
 					samples: number( 'samples' ) === 1 ? 1 : 4,
 				};
 
@@ -194,6 +208,15 @@
 				clock.timeScale = 10;
 
 				const weather = new WeatherSystem( options.weather );
+				if ( monsoon ) {
+
+					Object.assign( weather.settings, Monsoon.sky );
+					camera.exposure = Monsoon.exposure;
+					camera.vivid = number( 'vivid' ) ?? Monsoon.vivid;
+					sun.timeOfDay = Monsoon.time;
+
+				}
+
 				const lawn = new LawnSystem( options.lawn );
 				const wind = new Wind();
 				let windStrength = 1, lawnTime = 0, viewIndex = 0;
@@ -205,14 +228,14 @@
 				let start = null;
 				const began = performance.now();
 
-				if ( options.map === 'biomes' ) {
+				if ( options.map !== 'flat' ) {
 
 					const worker = new Worker( new URL( './jsm/smartcore/world/LandAroundWorker.js', import.meta.url ), { type: 'module' } );
 					const asked = number( 'east' ) !== null || number( 'south' ) !== null ? { x: number( 'east' ) ?? 0, y: number( 'south' ) ?? 0 } : null;
 
 					// (A pool of workers makes the blocks: as many as the processor has cores to spare, up to eight.)
 					const workers = number( 'workers' ) ?? Math.min( Math.max( ( navigator.hardwareConcurrency ?? 4 ) - 2, 1 ), 8 );
-					land = new LandAroundClient( worker, { seed: options.seed, around: asked, near: { x: 0, y: 0 }, workers } );
+					land = new LandAroundClient( worker, { map: options.map, seed: options.seed, around: asked, near: { x: 0, y: 0 }, workers } );
 
 				}
 
@@ -248,7 +271,7 @@
 					performance.mark( 'smartcore:land-whole' );
 					camera.position = [ start.x, 0, start.y ];
 					ground = { heightAt: ( x, z ) => land.heightAt( { x, y: z } ) };
-					console.log( `Map: biomes, seed ${ options.seed }; starting at ${ start.x.toFixed( 0 ) } m east, ${ start.y.toFixed( 0 ) } m south; the land round it made in ${ ( ( performance.now() - began ) / 1000 ).toFixed( 2 ) } s` );
+					console.log( `Map: ${ options.map }, seed ${ options.seed }; starting at ${ start.x.toFixed( 0 ) } m east, ${ start.y.toFixed( 0 ) } m south; the land round it made in ${ ( ( performance.now() - began ) / 1000 ).toFixed( 2 ) } s` );
 
 				} else {
 
@@ -259,6 +282,7 @@
 
 				if ( ! created ) progress( 0.66, 'Making the sky and the lawn' );
 				const core = await making;
+				if ( monsoon ) Object.assign( core.water, Monsoon.water );
 				progress( 0.86, 'Growing the grass' );
 
 				// On foot unless told otherwise. A camera put at a height of its own is left there, flying.
@@ -292,7 +316,7 @@
 					};
 
 					// (In clumps - woods, with open land between - out to some way off; thicker where a wood is.)
-					const here = [ camera.position[ 0 ], camera.position[ 2 ] ], wanted = number( 'trees' ) ?? 1500, reach = number( 'trees-reach' ) ?? 900, planted = [];
+					const here = [ camera.position[ 0 ], camera.position[ 2 ] ], wanted = number( 'trees' ) ?? ( monsoon ? Monsoon.trees : 1500 ), reach = number( 'trees-reach' ) ?? ( monsoon ? Monsoon.treesReach : 900 ), planted = [];
 					const spot = { ground: 0, depth: 0, cover: new Uint32Array( 4 ) };
 					const hash = ( i, j ) => { let h = ( Math.imul( i, 374761393 ) + Math.imul( j, 668265263 ) + options.seed * 1013 ) | 0; h = Math.imul( h ^ ( h >>> 13 ), 1274126177 ); return ( ( h ^ ( h >>> 16 ) ) >>> 0 ) / 4294967296; };
 					const wood = ( x, z ) => { const u = x / 140, v = z / 140, i = Math.floor( u ), j = Math.floor( v ), a = u - i, b = v - j, s = t => t * t * ( 3 - 2 * t ); return ( hash( i, j ) * ( 1 - s( a ) ) + hash( i + 1, j ) * s( a ) ) * ( 1 - s( b ) ) + ( hash( i, j + 1 ) * ( 1 - s( a ) ) + hash( i + 1, j + 1 ) * s( a ) ) * s( b ); };
@@ -302,7 +326,8 @@
 						const away = 7 + reach * Math.sqrt( chance() ), round = 2 * Math.PI * chance();
 						const x = here[ 0 ] + away * Math.cos( round ), z = here[ 1 ] + away * Math.sin( round );
 						const pick = chance(), kind = pick < 0.4 ? 'english_oak' : pick < 0.75 ? 'european_beech' : 'common_hazel';
-						const scale = 0.8 + 0.45 * chance(), turn = 2 * Math.PI * chance(), shade = 0.82 + 0.3 * chance(), warm = 0.94 + 0.12 * chance();
+						// (in the rains: smaller trees, scrub more than wood, and darker, wet)
+						const scale = ( 0.8 + 0.45 * chance() ) * ( monsoon ? 0.72 : 1 ), turn = 2 * Math.PI * chance(), shade = ( 0.82 + 0.3 * chance() ) * ( monsoon ? 0.62 : 1 ), warm = 0.94 + 0.12 * chance();
 						if ( away > 60 && chance() > Math.max( 0, wood( x, z ) - 0.42 ) * 3.5 ) continue;   // (near the start, trees whatever the woods)
 
 						// (not too near another; nor in water, nor off the land that is made)
@@ -330,6 +355,34 @@
 						console.warn( error.message );
 
 					}
+
+				}
+
+				// (In the rains, to begin with: turned to where most of the stream is in view.)
+				if ( monsoon && land !== null ) {
+
+					const at = camera.position, spot = { ground: 0, depth: 0, cover: new Uint32Array( 4 ) };
+					let most = - 1;
+					for ( let yaw = 0; yaw < 360; yaw += 5 ) {
+
+						let seen = 0;
+						for ( let off = - 28; off <= 28; off += 4 ) {
+
+							const way = ( yaw + off ) * DegreesToRadians;
+							for ( let far = 5; far <= 70; far *= 1.18 ) {
+
+								// (water counts for more the nearer the middle of the view and the further off it is: a reach running away, not the bank underfoot)
+								if ( land.trySample( { x: at[ 0 ] + far * Math.sin( way ), y: at[ 2 ] - far * Math.cos( way ) }, spot ) && spot.depth > 0 ) seen += ( 1 - Math.abs( off ) / 40 ) * Math.sqrt( far );
+
+							}
+
+						}
+
+						if ( seen > most ) { most = seen; camera.yaw = yaw * DegreesToRadians; }
+
+					}
+
+					camera.pitch = - 6 * DegreesToRadians;
 
 				}
 
