@@ -868,15 +868,9 @@ class BufferGeometry extends EventDispatcher {
 
 		}
 
-		const tan1 = [], tan2 = [];
+		// Accumulate both directions per vertex at the same precision as Vector3.
+		const directions = new Float64Array( positionAttribute.count * 6 );
 		const used = new Uint8Array( positionAttribute.count );
-
-		for ( let i = 0; i < positionAttribute.count; i ++ ) {
-
-			tan1[ i ] = new Vector3();
-			tan2[ i ] = new Vector3();
-
-		}
 
 		const vA = new Vector3(),
 			vB = new Vector3(),
@@ -888,6 +882,19 @@ class BufferGeometry extends EventDispatcher {
 
 			sdir = new Vector3(),
 			tdir = new Vector3();
+
+		function addDirections( vertex ) {
+
+			const offset = vertex * 6;
+
+			directions[ offset ] += sdir.x;
+			directions[ offset + 1 ] += sdir.y;
+			directions[ offset + 2 ] += sdir.z;
+			directions[ offset + 3 ] += tdir.x;
+			directions[ offset + 4 ] += tdir.y;
+			directions[ offset + 5 ] += tdir.z;
+
+		}
 
 		function handleTriangle( a, b, c ) {
 
@@ -916,13 +923,9 @@ class BufferGeometry extends EventDispatcher {
 			sdir.copy( vB ).multiplyScalar( uvC.y ).addScaledVector( vC, - uvB.y ).multiplyScalar( r );
 			tdir.copy( vC ).multiplyScalar( uvB.x ).addScaledVector( vB, - uvC.x ).multiplyScalar( r );
 
-			tan1[ a ].add( sdir );
-			tan1[ b ].add( sdir );
-			tan1[ c ].add( sdir );
-
-			tan2[ a ].add( tdir );
-			tan2[ b ].add( tdir );
-			tan2[ c ].add( tdir );
+			addDirections( a );
+			addDirections( b );
+			addDirections( c );
 
 		}
 
@@ -964,12 +967,13 @@ class BufferGeometry extends EventDispatcher {
 			n.fromBufferAttribute( normalAttribute, v );
 			n2.copy( n );
 
-			const t = tan1[ v ];
+			sdir.fromArray( directions, v * 6 );
+			tdir.fromArray( directions, v * 6 + 3 );
 
 			// Gram-Schmidt orthogonalize
 
-			tmp.copy( t );
-			tmp.sub( n.multiplyScalar( n.dot( t ) ) ).normalize();
+			tmp.copy( sdir );
+			tmp.sub( n.multiplyScalar( n.dot( sdir ) ) ).normalize();
 
 			// Degenerate uvs give no tangent direction, so use any direction perpendicular to the normal
 
@@ -991,8 +995,8 @@ class BufferGeometry extends EventDispatcher {
 
 			// Calculate handedness
 
-			tmp2.crossVectors( n2, t );
-			const test = tmp2.dot( tan2[ v ] );
+			tmp2.crossVectors( n2, sdir );
+			const test = tmp2.dot( tdir );
 			const w = ( test < 0.0 ) ? - 1.0 : 1.0;
 
 			tangentAttribute.setXYZW( v, tmp.x, tmp.y, tmp.z, w );
@@ -1029,10 +1033,9 @@ class BufferGeometry extends EventDispatcher {
 				normalAttribute = new BufferAttribute( new Float32Array( positionAttribute.count * 3 ), 3 );
 				this.setAttribute( 'normal', normalAttribute );
 
-			} else {
+			} else if ( index ) {
 
-				// reset existing normals to zero
-
+				// Only indexed geometry accumulates normals across faces.
 				for ( let i = 0, il = normalAttribute.count; i < il; i ++ ) {
 
 					normalAttribute.setXYZ( i, 0, 0, 0 );
@@ -1042,7 +1045,6 @@ class BufferGeometry extends EventDispatcher {
 			}
 
 			const pA = new Vector3(), pB = new Vector3(), pC = new Vector3();
-			const nA = new Vector3(), nB = new Vector3(), nC = new Vector3();
 			const cb = new Vector3(), ab = new Vector3();
 
 			// indexed elements
@@ -1063,19 +1065,13 @@ class BufferGeometry extends EventDispatcher {
 					ab.subVectors( pA, pB );
 					cb.cross( ab );
 
-					nA.fromBufferAttribute( normalAttribute, vA );
-					nB.fromBufferAttribute( normalAttribute, vB );
-					nC.fromBufferAttribute( normalAttribute, vC );
-
-					nA.add( cb );
-					nB.add( cb );
-					nC.add( cb );
-
-					normalAttribute.setXYZ( vA, nA.x, nA.y, nA.z );
-					normalAttribute.setXYZ( vB, nB.x, nB.y, nB.z );
-					normalAttribute.setXYZ( vC, nC.x, nC.y, nC.z );
+					addVertexNormal( normalAttribute, vA, cb );
+					addVertexNormal( normalAttribute, vB, cb );
+					addVertexNormal( normalAttribute, vC, cb );
 
 				}
+
+				this.normalizeNormals();
 
 			} else {
 
@@ -1091,15 +1087,17 @@ class BufferGeometry extends EventDispatcher {
 					ab.subVectors( pA, pB );
 					cb.cross( ab );
 
-					normalAttribute.setXYZ( i + 0, cb.x, cb.y, cb.z );
+					// Normalize once per face, preserving the attribute's storage precision.
+					normalAttribute.setXYZ( i, cb.x, cb.y, cb.z );
+					cb.fromBufferAttribute( normalAttribute, i ).normalize();
+
+					normalAttribute.setXYZ( i, cb.x, cb.y, cb.z );
 					normalAttribute.setXYZ( i + 1, cb.x, cb.y, cb.z );
 					normalAttribute.setXYZ( i + 2, cb.x, cb.y, cb.z );
 
 				}
 
 			}
-
-			this.normalizeNormals();
 
 			normalAttribute.needsUpdate = true;
 
@@ -1487,6 +1485,17 @@ class BufferGeometry extends EventDispatcher {
 		this.dispatchEvent( { type: 'dispose' } );
 
 	}
+
+}
+
+function addVertexNormal( attribute, index, normal ) {
+
+	attribute.setXYZ(
+		index,
+		attribute.getX( index ) + normal.x,
+		attribute.getY( index ) + normal.y,
+		attribute.getZ( index ) + normal.z
+	);
 
 }
 

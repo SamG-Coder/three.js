@@ -274,6 +274,17 @@ function setValueV4f( gl, v ) {
 
 // Single matrix (from flat array or THREE.MatrixN)
 
+function copyMatrix( cache, array, elements ) {
+
+	// Cache the original numbers and pack the Float32 upload in the same pass.
+	for ( let i = 0; i < array.length; i ++ ) {
+
+		array[ i ] = cache[ i ] = elements[ i ];
+
+	}
+
+}
+
 function setValueM2( gl, v ) {
 
 	const cache = this.cache;
@@ -291,11 +302,9 @@ function setValueM2( gl, v ) {
 
 		if ( arraysEqual( cache, elements ) ) return;
 
-		mat2array.set( elements );
+		copyMatrix( cache, mat2array, elements );
 
 		gl.uniformMatrix2fv( this.addr, false, mat2array );
-
-		copyArray( cache, elements );
 
 	}
 
@@ -318,11 +327,9 @@ function setValueM3( gl, v ) {
 
 		if ( arraysEqual( cache, elements ) ) return;
 
-		mat3array.set( elements );
+		copyMatrix( cache, mat3array, elements );
 
 		gl.uniformMatrix3fv( this.addr, false, mat3array );
-
-		copyArray( cache, elements );
 
 	}
 
@@ -345,11 +352,9 @@ function setValueM4( gl, v ) {
 
 		if ( arraysEqual( cache, elements ) ) return;
 
-		mat4array.set( elements );
+		copyMatrix( cache, mat4array, elements );
 
 		gl.uniformMatrix4fv( this.addr, false, mat4array );
-
-		copyArray( cache, elements );
 
 	}
 

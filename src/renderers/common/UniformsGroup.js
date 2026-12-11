@@ -66,21 +66,20 @@ class UniformsGroup extends UniformBuffer {
 		this.uniforms = [];
 
 		/**
-		 * A cache for the uniform update ranges.
+		 * Update ranges indexed by the uniform's position in the buffer layout.
 		 *
 		 * @private
-		 * @type {Map<number, {start: number, count: number}>}
+		 * @type {Array<{range: {start: number, count: number}, version: number}>}
 		 */
-		this._updateRangeCache = new Map();
+		this._updateRangeCache = [];
 
 		/**
-		 * Uniform indices whose range has already been pushed into `updateRanges`
-		 * during the current update cycle. Reset on `clearUpdateRanges()`.
+		 * Each range is queued at most once per update cycle.
 		 *
 		 * @private
-		 * @type {Set<number>}
+		 * @type {number}
 		 */
-		this._addedIndices = new Set();
+		this._updateRangeVersion = 0;
 
 	}
 
@@ -93,22 +92,22 @@ class UniformsGroup extends UniformBuffer {
 
 		const index = uniform.index;
 
-		if ( this._addedIndices.has( index ) ) return;
+		let entry = this._updateRangeCache[ index ];
 
-		let range = this._updateRangeCache.get( index );
+		if ( entry === undefined ) {
 
-		if ( range === undefined ) {
-
-			range = { start: 0, count: 0 };
-			this._updateRangeCache.set( index, range );
+			entry = { range: { start: 0, count: 0 }, version: - 1 };
+			this._updateRangeCache[ index ] = entry;
 
 		}
 
-		range.start = uniform.offset;
-		range.count = uniform.itemSize;
+		if ( entry.version === this._updateRangeVersion ) return;
 
-		this._addedIndices.add( index );
-		this.updateRanges.push( range );
+		entry.version = this._updateRangeVersion;
+		entry.range.start = uniform.offset;
+		entry.range.count = uniform.itemSize;
+
+		this.updateRanges.push( entry.range );
 
 	}
 
@@ -117,7 +116,7 @@ class UniformsGroup extends UniformBuffer {
 	 */
 	clearUpdateRanges() {
 
-		this._addedIndices.clear();
+		this._updateRangeVersion ++;
 
 		super.clearUpdateRanges();
 
@@ -294,8 +293,8 @@ class UniformsGroup extends UniformBuffer {
 		clone._int32View = null;
 		clone._uint32View = null;
 		clone._updateRanges = [];
-		clone._updateRangeCache = new Map();
-		clone._addedIndices = new Set();
+		clone._updateRangeCache = [];
+		clone._updateRangeVersion = 0;
 
 		return clone;
 
@@ -540,8 +539,14 @@ class UniformsGroup extends UniformBuffer {
 		if ( arraysEqual( a, e, offset ) === false ) {
 
 			const b = this.buffer;
-			b.set( e, offset );
-			setArray( a, e, offset );
+
+			// Keep the original precision for comparisons while packing the GPU buffer.
+			for ( let i = 0; i < 16; i ++ ) {
+
+				b[ offset + i ] = a[ offset + i ] = e[ i ];
+
+			}
+
 			updated = true;
 
 			this.addUniformUpdateRange( uniform );
@@ -574,24 +579,6 @@ class UniformsGroup extends UniformBuffer {
 		}
 
 		return this.buffer;
-
-	}
-
-}
-
-/**
- * Sets the values of the second array to the first array.
- *
- * @private
- * @param {TypedArray} a - The first array.
- * @param {TypedArray} b - The second array.
- * @param {number} offset - An index offset for the first array.
- */
-function setArray( a, b, offset ) {
-
-	for ( let i = 0, l = b.length; i < l; i ++ ) {
-
-		a[ offset + i ] = b[ i ];
 
 	}
 

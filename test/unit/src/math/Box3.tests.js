@@ -102,6 +102,12 @@ export default QUnit.module( 'Maths', () => {
 			assert.ok( a.min.equals( newMin ), 'Smaller box: correct new minimum' );
 			assert.ok( a.max.equals( newMax ), 'Smaller box: correct new maximum' );
 
+			a.setFromBufferAttribute( new BufferAttribute( new Int8Array( [ - 127, 0, 127 ] ), 3, true ) );
+			assert.ok( a.min.equals( new Vector3( - 1, 0, 1 ) ) && a.min.equals( a.max ), 'Normalized values' );
+
+			a.setFromBufferAttribute( new BufferAttribute( new Float32Array(), 3 ) );
+			assert.ok( a.isEmpty(), 'An empty attribute resets the bounds' );
+
 		} );
 
 		QUnit.test( 'setFromPoints', ( assert ) => {
@@ -598,6 +604,32 @@ export default QUnit.module( 'Maths', () => {
 			assert.ok( a.clone().union( b ).equals( b ), 'Passed!' );
 			assert.ok( a.clone().union( c ).equals( c ), 'Passed!' );
 			assert.ok( b.clone().union( c ).equals( c ), 'Passed!' );
+
+		} );
+
+		QUnit.test( 'applyMatrix4 matches transformed corners', ( assert ) => {
+
+			const corners = new BoxGeometry( 4, 5, 6 ).translate( - 1, 4.5, - 5 ).attributes.position;
+			const box = new Box3().setFromBufferAttribute( corners );
+			const transforms = [
+				new Matrix4().makeShear( 0.25, - 0.75, 0.5, 1, - 0.25, 2 ).setPosition( 2, 3, 4 ),
+				new Matrix4().makeRotationY( 0.7 ).scale( new Vector3( - 2, 0, 3 ) ),
+				new Matrix4().makePerspective( - 1, 1, 1, - 1, 1, 100 )
+			];
+
+			for ( const matrix of transforms ) {
+
+				const expected = new Box3();
+
+				for ( let i = 0; i < corners.count; i ++ ) {
+
+					expected.expandByPoint( new Vector3().fromBufferAttribute( corners, i ).applyMatrix4( matrix ) );
+
+				}
+
+				assert.ok( box.clone().applyMatrix4( matrix ).equals( expected ) );
+
+			}
 
 		} );
 

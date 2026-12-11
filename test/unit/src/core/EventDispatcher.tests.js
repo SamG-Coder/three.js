@@ -65,6 +65,28 @@ export default QUnit.module( 'Core', () => {
 
 		} );
 
+		QUnit.test( 'dispatchEvent snapshots listeners before callbacks', ( assert ) => {
+
+			const dispatcher = new EventDispatcher();
+			const calls = [];
+			const second = () => calls.push( 'second' );
+
+			dispatcher.addEventListener( 'update', () => {
+
+				calls.push( 'first' );
+				if ( calls.length === 1 ) dispatcher.addEventListener( 'update', second );
+				else dispatcher.removeEventListener( 'update', second );
+
+			} );
+
+			dispatcher.dispatchEvent( { type: 'update' } );
+			dispatcher.dispatchEvent( { type: 'update' } );
+			dispatcher.dispatchEvent( { type: 'update' } );
+
+			assert.deepEqual( calls, [ 'first', 'first', 'second', 'first' ] );
+
+		} );
+
 		QUnit.test( 'dispatchEvent', ( assert ) => {
 
 			const eventDispatcher = new EventDispatcher();
