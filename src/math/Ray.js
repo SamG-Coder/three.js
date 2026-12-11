@@ -152,19 +152,18 @@ class Ray {
 	 */
 	distanceSqToPoint( point ) {
 
-		const directionDistance = _vector.subVectors( point, this.origin ).dot( this.direction );
+		const origin = this.origin, direction = this.direction;
+		const t = ( point.x - origin.x ) * direction.x +
+			( point.y - origin.y ) * direction.y +
+			( point.z - origin.z ) * direction.z;
 
-		// point behind the ray
+		if ( t < 0 ) return origin.distanceToSquared( point );
 
-		if ( directionDistance < 0 ) {
+		const dx = origin.x + direction.x * t - point.x;
+		const dy = origin.y + direction.y * t - point.y;
+		const dz = origin.z + direction.z * t - point.z;
 
-			return this.origin.distanceToSquared( point );
-
-		}
-
-		_vector.copy( this.origin ).addScaledVector( this.direction, directionDistance );
-
-		return _vector.distanceToSquared( point );
+		return dx * dx + dy * dy + dz * dz;
 
 	}
 
