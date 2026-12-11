@@ -8,8 +8,14 @@
 		<style>
 			body { background: #000; }
 			#status { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font: 12px monospace; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; pointer-events: none; text-align: left; white-space: pre-wrap; }
-			#loading { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: #0c0f12; color: #dfe5ea; font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; transition: opacity 0.6s ease; }
+			#loading { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: #0c0f12; color: #dfe5ea; font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; transition: opacity 1.2s ease, background-color 1.2s ease; }
+			#loading.turning { background: rgba(12, 15, 18, 0.18); text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55); }
+			#loading.turning .stage { color: #dfe5ea; }
 			#loading.done { opacity: 0; pointer-events: none; }
+			body.intro canvas { filter: blur(22px) brightness(0.92); transform: scale(1.08); }
+			body.intro #info, body.intro #status { opacity: 0; }
+			canvas { filter: blur(0px) brightness(1); transition: filter 1.5s ease, transform 1.5s ease; }
+			#info, #status { transition: opacity 1.2s ease; }
 			#loading h1 { margin: 0; font-size: 22px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; }
 			#loading .track { width: min(320px, 60vw); height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
 			#loading .bar { width: 0%; height: 100%; border-radius: 2px; background: #9ccf6a; transition: width 0.25s ease-out; }
@@ -52,7 +58,7 @@
 			//
 			// Options, as the original's command line has them: ?seed=7&weather=broken&lawn=patchy&time=15
 			// &timescale=10&paused&fly&eye-height=30&east=0&south=0&yaw=90&pitch=-12&fov=70&exposure=0.3
-			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1&no-weave
+			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1&no-weave&no-intro&no-trees&trees=1500&trees-reach=900&no-meshlets
 
 			import * as THREE from 'three/webgpu';
 			import { texture, uv } from 'three/tsl';
@@ -68,6 +74,8 @@
 			import { LandAroundClient } from 'three/addons/smartcore/world/LandAroundClient.js';
 			import { Renderer } from 'three/addons/smartcore/core/Renderer.js';
 			import { CloudSky } from 'three/addons/smartcore/sky/CloudSky.js';
+			import { Trees } from 'three/addons/smartcore/three/Trees.js';
+			import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPipeline.js';
 			import { setDetailOverride } from 'three/addons/smartcore/grass/rendering/FarTiles.js';
 
 			const DegreesToRadians = Math.PI / 180, RadiansToDegrees = 180 / Math.PI;
@@ -95,6 +103,11 @@
 			/** How many frames are drawn before the picture is shown: the swatches of ground are made in them, and the nearest of the far ground. */
 			const FirstFrames = 24;
 			const MostFirstFrames = 360;
+
+			// The look round at the start: the far ground is kept in pictures, made as it comes into view, so the
+			// camera is turned once all the way round - the picture out of focus the while - and all of it is
+			// there when the picture comes into focus (&no-intro to do without).
+			const IntroSeconds = 4.5;
 
 			const params = new URLSearchParams( location.search );
 			const number = name => params.has( name ) && params.get( name ) !== '' ? Number( params.get( name ) ) : null;
@@ -259,6 +272,67 @@
 				};
 
 				applyView( Views[ 0 ] );
+
+				// (Not in the original, which has no trees.) A scattering of trees round where the camera starts -
+				// oaks, beeches and hazels, each turned its own way, of its own size and a little of its own
+				// colour: three.js draws them, through its meshlet pipeline, and the scene lays them over itself
+				// (&no-trees for none, &trees=3000 for so many, &trees-reach=900 for so far out).
+				let oak = null;
+				if ( ! params.has( 'no-trees' ) && ! params.has( 'no-oak' ) ) {
+
+					progress( 0.88, 'Planting the trees' );
+					let state = ( options.seed * 2654435761 + 12345 ) >>> 0;
+					const chance = () => {
+
+						state = ( state + 0x6D2B79F5 ) >>> 0;
+						let t = Math.imul( state ^ ( state >>> 15 ), 1 | state );
+						t = ( t + Math.imul( t ^ ( t >>> 7 ), 61 | t ) ) ^ t;
+						return ( ( t ^ ( t >>> 14 ) ) >>> 0 ) / 4294967296;
+
+					};
+
+					// (In clumps - woods, with open land between - out to some way off; thicker where a wood is.)
+					const here = [ camera.position[ 0 ], camera.position[ 2 ] ], wanted = number( 'trees' ) ?? 1500, reach = number( 'trees-reach' ) ?? 900, planted = [];
+					const spot = { ground: 0, depth: 0, cover: new Uint32Array( 4 ) };
+					const hash = ( i, j ) => { let h = ( Math.imul( i, 374761393 ) + Math.imul( j, 668265263 ) + options.seed * 1013 ) | 0; h = Math.imul( h ^ ( h >>> 13 ), 1274126177 ); return ( ( h ^ ( h >>> 16 ) ) >>> 0 ) / 4294967296; };
+					const wood = ( x, z ) => { const u = x / 140, v = z / 140, i = Math.floor( u ), j = Math.floor( v ), a = u - i, b = v - j, s = t => t * t * ( 3 - 2 * t ); return ( hash( i, j ) * ( 1 - s( a ) ) + hash( i + 1, j ) * s( a ) ) * ( 1 - s( b ) ) + ( hash( i, j + 1 ) * ( 1 - s( a ) ) + hash( i + 1, j + 1 ) * s( a ) ) * s( b ); };
+					const cells = new Map(), cell = 7;
+					for ( let tries = 0; planted.length < wanted && tries < wanted * 60; tries ++ ) {
+
+						const away = 7 + reach * Math.sqrt( chance() ), round = 2 * Math.PI * chance();
+						const x = here[ 0 ] + away * Math.cos( round ), z = here[ 1 ] + away * Math.sin( round );
+						const pick = chance(), kind = pick < 0.4 ? 'english_oak' : pick < 0.75 ? 'european_beech' : 'common_hazel';
+						const scale = 0.8 + 0.45 * chance(), turn = 2 * Math.PI * chance(), shade = 0.82 + 0.3 * chance(), warm = 0.94 + 0.12 * chance();
+						if ( away > 60 && chance() > Math.max( 0, wood( x, z ) - 0.42 ) * 3.5 ) continue;   // (near the start, trees whatever the woods)
+
+						// (not too near another; nor in water, nor off the land that is made)
+						const i = Math.floor( x / cell ), j = Math.floor( z / cell ), apart = kind === 'common_hazel' ? 4 : 7;
+						let near = false;
+						for ( let dj = - 1; dj <= 1 && ! near; dj ++ ) for ( let di = - 1; di <= 1 && ! near; di ++ ) near = ( cells.get( `${ i + di },${ j + dj }` ) ?? [] ).some( tree => Math.hypot( tree.position[ 0 ] - x, tree.position[ 2 ] - z ) < apart );
+						if ( near ) continue;
+						if ( land !== null && ( ! land.trySample( { x, y: z }, spot ) || spot.depth > 0 ) ) continue;
+
+						const tree = { kind, position: [ x, ( land !== null ? spot.ground : 0 ) - 0.1 - ( away > 250 ? 0.3 : 0 ), z ], turn, scale, tint: [ shade * warm, shade, shade * ( 2 - warm ) * 0.96 ] };
+						planted.push( tree );
+						if ( ! cells.has( `${ i },${ j }` ) ) cells.set( `${ i },${ j }`, [] );
+						cells.get( `${ i },${ j }` ).push( tree );
+
+					}
+
+					try {
+
+						// (three.js's meshlet pipeline draws them, unless told not to: &no-meshlets.)
+						if ( ! params.has( 'no-meshlets' ) ) renderer.drawingPipeline = new MeshletDrawingPipeline( { lodThreshold: 2 } );   // (two pixels of the trees' image, which is twice the scene's size: one of the scene's)
+						oak = await Trees.load( renderer, new URL( './models/smartcore/trees/', import.meta.url ), planted );
+
+					} catch ( error ) {
+
+						console.warn( error.message );
+
+					}
+
+				}
+
 				if ( number( 'eye-height' ) !== null ) camera.position = [ camera.position[ 0 ], ground.heightAt( camera.position[ 0 ], camera.position[ 2 ] ) + number( 'eye-height' ), camera.position[ 2 ] ];
 				if ( number( 'yaw' ) !== null ) camera.yaw = number( 'yaw' ) * DegreesToRadians;
 				if ( number( 'pitch' ) !== null ) camera.pitch = Math.min( Math.max( number( 'pitch' ), - 90 ), 90 ) * DegreesToRadians;
@@ -342,6 +416,8 @@
 				} );
 
 				let last = performance.now(), frames = 0, titleTimer = 0, fps = 0;
+				const intro = { on: ! params.has( 'no-intro' ), turned: 0, most: MostFirstFrames + ( params.has( 'no-intro' ) ? 0 : 600 ) };
+				if ( intro.on ) document.body.classList.add( 'intro' );
 
 				const update = realSeconds => {
 
@@ -375,8 +451,19 @@
 					const now = performance.now();
 					const realSeconds = Math.min( ( now - last ) / 1000, 0.1 );
 					last = now;
+
+					// (The look round: slow, quick, slow - and all the way, to where it began.)
+					if ( intro.on && window.smartcore.frames >= FirstFrames && intro.turned < 2 * Math.PI ) {
+
+						const step = Math.min( 2 * Math.PI - intro.turned, 2 * Math.PI * realSeconds / IntroSeconds * ( 0.35 + 1.02 * Math.sin( Math.PI * intro.turned / ( 2 * Math.PI ) ) ) );
+						view.look.turn( step );
+						intro.turned += step;
+
+					}
+
 					update( realSeconds );
 
+					oak?.draw( core, camera );
 					core.drawFrame( camera, sun, weather, clock.time, lawn.settings, wind, lawnTime, drawLawn );
 					renderer.render( quad, quad.camera );
 
@@ -385,14 +472,22 @@
 					window.smartcore.frames ++;
 					if ( window.smartcore.frames === 1 ) performance.mark( 'smartcore:first-frame' );
 
-					// The first frames make the swatches of ground, one a frame, and the first of the far ground's pictures: then the picture is shown.
+					// The first frames make the swatches of ground, one a frame, and the first of the far ground's pictures;
+					// then the camera looks round, the picture shown out of focus behind the name; then the picture is shown.
 					if ( ! loading.classList.contains( 'done' ) ) {
 
 						const made = window.smartcore.frames;
-						progress( 0.86 + 0.14 * Math.min( made / FirstFrames, 1 ) );
+						const round = intro.on ? intro.turned / ( 2 * Math.PI ) : 1;
+						progress( 0.86 + 0.04 * Math.min( made / FirstFrames, 1 ) + 0.1 * round, made >= FirstFrames && intro.on ? 'Looking round' : undefined );
+						if ( intro.on && made >= FirstFrames ) loading.classList.add( 'turning' );
 
 						// (Shown once the far ground in view has its pictures too - so that it does not come in tile by tile - or after a while at most.)
-						if ( made >= FirstFrames && ( ! core.settling || made >= MostFirstFrames ) ) loading.classList.add( 'done' );
+						if ( made >= FirstFrames && round >= 1 && ( ! core.settling || made >= intro.most ) ) {
+
+							loading.classList.add( 'done' );
+							document.body.classList.remove( 'intro' );
+
+						}
 
 					}
 
@@ -411,7 +506,7 @@
 				} );
 
 				// For looking in from outside (tests, stills).
-				window.smartcore = { core, camera, sun, weather, lawn, wind, clock, land, view, errors, renderer, quad, frames: 0 };
+				window.smartcore = { core, camera, sun, weather, lawn, wind, clock, land, view, errors, renderer, quad, oak, frames: 0 };
 
 			}
 

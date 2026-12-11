@@ -36,7 +36,7 @@ import { FarListing, GrassField } from './rendering/GrassField.js';
 import { Fades, farInstances, GrassLayer } from './rendering/GrassLayer.js';
 import * as Swatches from './rendering/GroundSwatches.js';
 import { GroundSwatches } from './rendering/GroundSwatches.js';
-import { LandMetPass, LawnMapPass, ReachPass, ScenePass, ShadowPass } from './rendering/Passes.js';
+import { LandMetPass, LawnMapPass, OverPass, ReachPass, ScenePass, ShadowPass } from './rendering/Passes.js';
 import * as SunShadow from './rendering/SunShadow.js';
 
 const NoiseSize = 1024;
@@ -107,7 +107,7 @@ export class LawnRenderer {
 
 		// The shaders.
 		const listing = listBlades;
-		const names = [ 'backdrop.frag', 'reach.frag', 'land_met.vert', 'land_met.frag', 'grass.vert', 'grass.frag', 'grass_shadow.vert', 'lawn_map.comp', 'noise.comp' ];
+		const names = [ 'backdrop.frag', 'over.frag', 'reach.frag', 'land_met.vert', 'land_met.frag', 'grass.vert', 'grass.frag', 'grass_shadow.vert', 'lawn_map.comp', 'noise.comp' ];
 		if ( listing ) names.push( 'grass_grown.vert', 'grass_shadow_grown.vert' );
 		const codes = {};
 		await Promise.all( names.map( async name => codes[ name ] = await loadShader( shaderUrl( name ) ) ) );
@@ -177,6 +177,8 @@ export class LawnRenderer {
 
 		lawn._skyDeclared = new Set( lawn._declared( skyLayout, drawing, 3 ) );
 		lawn._reachPass = new ReachPass( device, [ frameLayout, lawnLayout ], modules[ 'fullscreen.vert' ], modules[ 'reach.frag' ] );
+		lawn._overPass = new OverPass( device, modules[ 'fullscreen.vert' ], { code: codes[ 'over.frag' ], module: modules[ 'over.frag' ] }, samples );
+		lawn._shade = null;
 		lawn._landMetPass = new LandMetPass( device, [ frameLayout, lawnLayout ], modules[ 'land_met.vert' ], modules[ 'land_met.frag' ], land === null ? 256 : land.side );
 		lawn.setSky( sky );
 
@@ -220,7 +222,7 @@ export class LawnRenderer {
 			? lawn._scenePass
 			: new ScenePass( device, sceneLayouts, sceneShaders, PictureSamples );
 		// (Every pipeline is made in the background, side by side: wait for them all.)
-		await Promise.all( [ lawn._shadowPass.ready, lawn._scenePass.ready, lawn._farShadowPass.ready, lawn._farScenePass.ready, lawn._lists?.ready, lawn._reachPass.ready, lawn._landMetPass.ready ] );
+		await Promise.all( [ lawn._shadowPass.ready, lawn._scenePass.ready, lawn._farShadowPass.ready, lawn._farScenePass.ready, lawn._lists?.ready, lawn._reachPass.ready, lawn._landMetPass.ready, lawn._overPass.ready ] );
 
 		lawn._sunHeld = [ 0, 0, 0 ];
 
@@ -285,6 +287,33 @@ export class LawnRenderer {
 		}
 
 		return frame;
+
+	}
+
+	/**
+	 * Lays a picture someone else draws of part of the scene over it each frame, by its depth: both
+	 * the size of the scene, as the frame's camera sees it. Null for none. (Not in the original.)
+	 */
+	setOver( colour, depth ) {
+
+		this._overPass.setSource( colour, depth );
+
+	}
+
+	/**
+	 * Tells the lawn of the shade of something solid, where the original has nothing solid on the land.
+	 *
+	 * @param {?Object} shade - `map`: its depth as the sun sees it (a depth image); `toMap`: the world to that
+	 * map's clip space, sixteen numbers; `size`: the map's side in texels; `texel`: the metres one covers;
+	 * `reach`: how far from `middle` (x, z) its shade is looked for (m). Null for none.
+	 */
+	setSolidShade( shade ) {
+
+		this._shade = shade;
+		const map = shade === null ? this._noShade : shade.map;
+		if ( map === null || map === undefined ) return;
+		this._shadowPass.setSolidShade( map );
+		if ( this._farShadowPass !== this._shadowPass ) this._farShadowPass.setSolidShade( map );
 
 	}
 
@@ -409,8 +438,20 @@ export class LawnRenderer {
 		}
 
 		// The shade of solid things: nothing casts any.
-		uniforms.set( 'shadeToMap', [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
-		uniforms.set( 'shade', [ 1 / SolidShadeMapSize, 2 * 60 / SolidShadeMapSize, 60, 0 ] );
+		const shade = this._shade;
+		if ( shade === null ) {
+
+			uniforms.set( 'shadeToMap', [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
+			uniforms.set( 'shade', [ 1 / SolidShadeMapSize, 2 * 60 / SolidShadeMapSize, 60, 0 ] );
+
+		} else {
+
+			// (Not nothing here: what setSolidShade was told of - the tree's.)
+			uniforms.set( 'shadeToMap', shade.toMap );
+			uniforms.set( 'shade', [ 1 / shade.size, shade.texel, shade.reach, 1 ] );
+			uniforms.set( 'shadeMiddle', [ shade.middle[ 0 ], shade.middle[ 1 ], 0, 0 ] );
+
+		}
 		uniforms.set( 'patching', [ patches.length, 0, 0, 0 ] );
 
 		// (Not in the original: the far tiles' pictures hold what the ground gives back of the sun's light and of the sky's, and are lit as they are shown.)
@@ -441,7 +482,8 @@ export class LawnRenderer {
 		if ( this._landMetPass.resize( extent ) || resized ) this.setSky( this._skyOver );
 		this._reachPass.record( encoder, frame, this._lawn );
 		this._landMetPass.record( encoder, frame, this._lawn, this._land === null ? 0 : this._land.levels );
-		this._scenePass.record( encoder, frame, this._lawn, this._shadowPass.sampleGroup, this._sky, targets, sceneDraws, othersFollow, this._lists );
+		this._scenePass.record( encoder, frame, this._lawn, this._shadowPass.sampleGroup, this._sky, targets, sceneDraws, othersFollow || this._overPass.has, this._lists );
+		if ( this._overPass.has ) this._overPass.record( encoder, targets );
 		this._push.upload();
 		this._lists?.upload();
 

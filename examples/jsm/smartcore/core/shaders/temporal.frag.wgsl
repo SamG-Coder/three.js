@@ -25,13 +25,13 @@ struct Temporal
 
 struct FragmentOutput
 {
-    @location(0) outColour: vec4f,   // what has been gathered: light, as it is
+    @location(0) outColour: vec4f,   // what has been gathered: light, as it is; and, in a, whether something stood there (1), or did lately
     @location(1) outShown: vec4f,    // the same, for the screen (written through an sRGB view, which encodes it)
 };
 
-fn both(colour: vec3f) -> FragmentOutput
+fn both(colour: vec3f, stood: f32) -> FragmentOutput
 {
-    return FragmentOutput(vec4f(colour, 1.0), vec4f(colour, 1.0));
+    return FragmentOutput(vec4f(colour, stood), vec4f(colour, 1.0));
 }
 
 // Brightness and two colour differences: what is gathered is held to this frame's colours in these,
@@ -69,7 +69,7 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
 
     if (temporal.settings.y > 0.5)
     {
-        return both(now);
+        return both(now, 0.0);
     }
 
     // The nearest thing any of the pixels round this one shows: at an edge, what is in front moves the edge.
@@ -86,18 +86,38 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
 
     // The sky is taken as it is: its clouds drift and change from frame to frame, which nothing here
     // knows of, and gathered over the frames they would trail behind themselves; and it is smooth already.
-    if (depth >= 1.0)
-    {
-        return both(now);
-    }
+    // (Not where something thin stands against it - the leaves of a tree: from frame to frame a pixel
+    // there shows now a leaf and now the sky, and taken as it is whenever it shows the sky it would
+    // flicker. Sky that something stood before lately is gathered as that thing is, for a while.)
+    let sky = depth >= 1.0;
 
     // Where that spot was in the last frame's view.
-    let world = temporal.toWorld * vec4f(inUv * 2.0 - 1.0, depth, 1.0);
+    // (The sky is too far off for its depth to say where: it is looked for where it is now, in the very pixel.)
+    let world = temporal.toWorld * vec4f(inUv * 2.0 - 1.0, min(depth, 0.9999999), 1.0);
     let before = temporal.toLastClip * vec4f(world.xyz / world.w, 1.0);
-    let uv = before.xy / before.w * 0.5 + 0.5;
-    if (before.w <= 0.0 || any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)))
+    let there = before.xy / before.w * 0.5 + 0.5;
+    let uv = select(there, inUv, sky);
+
+    // (Only while the view holds still: when it turns, what stood before the sky a moment ago was
+    // somewhere else on the screen, and sky gathered in its own pixel would stay behind - the clouds
+    // would stand still on the screen while the view turned past them.)
+    let skyTurned = before.w <= 0.0 || length((there - inUv) * temporal.resolution.xy) > 0.5;
+    if (!sky && (before.w <= 0.0 || any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))))
     {
-        return both(now);
+        return both(now, 1.0);
+    }
+
+    var was = textureSampleLevel(gathered, gatheredSampler, uv, 0.0);
+    if (sky)
+    {
+        was = textureLoad(gathered, pixel, 0);
+    }
+
+    const STOOD_LEAST: f32 = 0.05;
+    const STOOD_KEPT: f32 = 0.94;
+    if (sky && (was.a < STOOD_LEAST || skyTurned))
+    {
+        return both(now, 0.0);
     }
 
     // This frame's colours round the pixel: their mean, and how far they spread.
@@ -115,11 +135,18 @@ fn main(@builtin(position) fragCoord: vec4f, @location(0) inUv: vec2f) -> Fragme
 
     mean /= 9.0;
     let spread = sqrt(max(squares / 9.0 - mean * mean, vec3f(0.0)));
-    const HOLD: f32 = 1.25;
-    let held = clamp(toYCoCg(textureSampleLevel(gathered, gatheredSampler, uv, 0.0).rgb), mean - HOLD * spread, mean + HOLD * spread);
-
     // (Where the view has moved far across the screen since the last frame, more of this frame is taken.)
     let moved = length((uv - inUv) * temporal.resolution.xy);
+
+    // Held more loosely where the colours round the pixel differ much for how bright they are - thin
+    // things against something bright, as leaves against the sky, of which each frame catches other
+    // parts: held as tightly as the rest, what is gathered of them would jump with every frame. (Only
+    // while the view holds still: when it moves, what is held loosely stays behind.)
+    const HOLD: f32 = 1.25;
+    const HOLD_THIN: f32 = 2.5;
+    let thin = saturate((spread.x / max(mean.x, 1e-4) - 0.3) / 0.3) * (1.0 - saturate(moved));
+    let hold = HOLD + HOLD_THIN * thin;
+    let held = clamp(toYCoCg(was.rgb), mean - hold * spread, mean + hold * spread);
     let share = mix(temporal.settings.x, 0.35, saturate(moved / 24.0));
-    return both(mix(fromYCoCg(held), now, share));
+    return both(mix(fromYCoCg(held), now, share), select(1.0, was.a * STOOD_KEPT, sky));
 }

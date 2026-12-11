@@ -150,6 +150,51 @@ export class Renderer {
 
 	}
 
+	/**
+	 * The camera as the next frame will have it - moved the fraction of a pixel that frame is moved by -
+	 * for whoever draws something of their own to be laid over the scene (setOver): `view` and
+	 * `projection` (sixteen numbers each, as the scene's shaders take them: clip space's y points down)
+	 * and the scene's size in pixels. Call it before `drawFrame`, each frame.
+	 */
+	frameView( camera ) {
+
+		const kept = camera.jitter;
+		let jitter = this._temporal !== null ? this._temporal.jitter() : [ 0, 0 ];
+		if ( this._weave ) jitter = [ jitter[ 0 ] - 2 * ( ( this._frames & 1 ) - 0.5 ) / this._extent.width, jitter[ 1 ] ];
+		camera.jitter = jitter;
+		const view = camera.view(), projection = camera.projection( this._extent.width / this._extent.height );
+		camera.jitter = kept;
+		return { view, projection, width: this._scene.extent.width, height: this._scene.extent.height };
+
+	}
+
+	/** Lays a picture someone else draws over the scene each frame, by its depth (LawnRenderer.setOver). */
+	setOver( colour, depth ) {
+
+		this._lawn.setOver( colour, depth );
+
+	}
+
+	/** Tells the lawn of the shade of something solid (LawnRenderer.setSolidShade). */
+	setSolidShade( shade ) {
+
+		this._lawn.setSolidShade( shade );
+
+	}
+
+	/** The way to the sun as the lawn has it this frame (it follows the sun in small steps), and the maps of the light on the ground. */
+	get lawnSun() {
+
+		return this._lawn._sunHeld;
+
+	}
+
+	get groundLight() {
+
+		return this._sky.groundLight;
+
+	}
+
 	/** The size the scene is drawn at: the picture's, or half as wide where the frames are woven. */
 	_sceneExtent() {
 

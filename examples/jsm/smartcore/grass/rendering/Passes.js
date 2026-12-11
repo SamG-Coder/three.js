@@ -144,14 +144,25 @@ export class ShadowPass {
 
 		} );
 
+		this._device = device;
+		this._sampleLayout = sampleLayout;
+
 		/** The group the scene's shaders read the shadow map, and the shade of solid things, from. */
-		const compare = samplersOf( device ).shadowCompare;
-		this.sampleGroup = device.createBindGroup( {
-			layout: sampleLayout,
+		this.sampleGroup = null;
+		this.setSolidShade( solidShadeMap );
+
+	}
+
+	/** Takes another map for the shade of solid things (a depth image, as the sun sees them). */
+	setSolidShade( solidShadeMap ) {
+
+		const compare = samplersOf( this._device ).shadowCompare;
+		this.sampleGroup = this._device.createBindGroup( {
+			layout: this._sampleLayout,
 			entries: [
 				{ binding: 0, resource: this._view },
 				{ binding: 32, resource: compare },
-				{ binding: 1, resource: solidShadeMap.createView() },
+				{ binding: 1, resource: solidShadeMap.createView( { aspect: 'depth-only' } ) },
 				{ binding: 33, resource: compare },
 			],
 		} );
@@ -196,6 +207,69 @@ export class ShadowPass {
 	dispose() {
 
 		this.map.destroy();
+
+	}
+
+}
+
+/**
+ * Lays over the scene a picture someone else has drawn of part of it, with its depth
+ * (shaders/over.frag.wgsl): tested against the scene's depth and written into it. (Not in the original.)
+ */
+export class OverPass {
+
+	/**
+	 * @param {GPUDevice} device
+	 * @param {GPUShaderModule} vertex - The screen-covering triangle.
+	 * @param {{code: string, module: GPUShaderModule}} fragment
+	 * @param {number} samples - Samples per pixel of the scene.
+	 */
+	constructor( device, vertex, fragment, samples ) {
+
+		this._device = device;
+		this._layout = createBindGroupLayout( device, 0, [ fragment.code ] );
+		this._pipeline = null;
+		this._group = null;
+
+		/** Resolves once the pass's pipeline is made. */
+		this.ready = createGraphicsPipelineAsync( device, {
+			label: 'over', layout: device.createPipelineLayout( { bindGroupLayouts: [ this._layout ] } ), vertex, fragment: fragment.module,
+			colorFormat: SceneColorFormat, depthFormat: SceneDepthFormat, samples,
+		} ).then( made => {
+
+			this._pipeline = made;
+
+		} );
+
+	}
+
+	/** True if there is anything to lay over the scene. */
+	get has() {
+
+		return this._group !== null && this._pipeline !== null;
+
+	}
+
+	/**
+	 * @param {?GPUTexture} colour - The picture (light, as the scene's is), the size of the scene; null for none.
+	 * @param {?GPUTexture} depth - Its depth, as the scene's camera gives it.
+	 */
+	setSource( colour, depth ) {
+
+		this._group = colour === null ? null : this._device.createBindGroup( {
+			label: 'over', layout: this._layout,
+			entries: [ { binding: 0, resource: colour.createView() }, { binding: 1, resource: depth.createView( { aspect: 'depth-only' } ) } ],
+		} );
+
+	}
+
+	record( encoder, targets ) {
+
+		const pass = beginScene( encoder, targets.colorView, targets.depthView, false, true, 'over' );
+		pass.setPipeline( this._pipeline );
+		pass.setBindGroup( 0, this._group );
+		pass.draw( 3, 1, 0, 0 );
+		pass.end();
 
 	}
 
