@@ -247,6 +247,7 @@ import './src/renderers/shaders/UniformsUtils.tests.js';
 //src/renderers/webgl
 import './src/renderers/webgl/WebGLExtensions.tests.js';
 import './src/renderers/webgl/WebGLRenderLists.tests.js';
+import './src/renderers/webgl/WebGLUniforms.tests.js';
 
 //src/renderers/webgpu
 import './src/renderers/webgpu/WebGPUBackend.tests.js';
