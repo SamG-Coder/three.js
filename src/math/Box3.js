@@ -85,13 +85,25 @@ class Box3 {
 	 */
 	setFromBufferAttribute( attribute ) {
 
-		this.makeEmpty();
+		let minX = + Infinity, minY = + Infinity, minZ = + Infinity;
+		let maxX = - Infinity, maxY = - Infinity, maxZ = - Infinity;
 
 		for ( let i = 0, il = attribute.count; i < il; i ++ ) {
 
-			this.expandByPoint( _vector.fromBufferAttribute( attribute, i ) );
+			const x = attribute.getX( i ), y = attribute.getY( i ), z = attribute.getZ( i );
+
+			minX = Math.min( minX, x );
+			minY = Math.min( minY, y );
+			minZ = Math.min( minZ, z );
+
+			maxX = Math.max( maxX, x );
+			maxY = Math.max( maxY, y );
+			maxZ = Math.max( maxZ, z );
 
 		}
+
+		this.min.set( minX, minY, minZ );
+		this.max.set( maxX, maxY, maxZ );
 
 		return this;
 
@@ -676,6 +688,28 @@ class Box3 {
 
 		// transform of empty box is an empty box.
 		if ( this.isEmpty() ) return this;
+
+		const e = matrix.elements;
+
+		// For affine transforms each input axis contributes independently to the bounds.
+		if ( e[ 3 ] === 0 && e[ 7 ] === 0 && e[ 11 ] === 0 && e[ 15 ] === 1 ) {
+
+			const min = this.min, max = this.max;
+
+			for ( let i = 0; i < 3; i ++ ) {
+
+				const x1 = e[ i ] * min.x, x2 = e[ i ] * max.x;
+				const y1 = e[ i + 4 ] * min.y, y2 = e[ i + 4 ] * max.y;
+				const z1 = e[ i + 8 ] * min.z, z2 = e[ i + 8 ] * max.z;
+
+				_v0.setComponent( i, Math.min( x1, x2 ) + Math.min( y1, y2 ) + Math.min( z1, z2 ) + e[ i + 12 ] );
+				_v1.setComponent( i, Math.max( x1, x2 ) + Math.max( y1, y2 ) + Math.max( z1, z2 ) + e[ i + 12 ] );
+
+			}
+
+			return this.set( _v0, _v1 );
+
+		}
 
 		// NOTE: I am using a binary pattern to specify all 2^3 combinations below
 		_points[ 0 ].set( this.min.x, this.min.y, this.min.z ).applyMatrix4( matrix ); // 000
