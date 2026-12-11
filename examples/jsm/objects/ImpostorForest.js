@@ -146,6 +146,7 @@ class ImpostorForest extends Group {
 
 		this._eye = new Vector3( Infinity, Infinity, Infinity );
 		this._scale = 0;
+		this._firstLevel = 0;
 		this._needsSelection = true;
 
 	}
@@ -159,9 +160,10 @@ class ImpostorForest extends Group {
 	 * @param {?Object3D} [parameters.bakeObject=null] - The object baked into the atlas which is created, for example the
 	 * same meshes with materials meant for the bake. By default the parts of the object.
 	 * @param {number} [parameters.capacity=16] - The number of copies whose meshes can be drawn at first, it grows on demand.
-	 * @param {Array<{object:Object3D,screenRadius:number}>} [parameters.levels=[]] - Simpler objects of the kind: a level
+	 * @param {Array<{object:Object3D,screenRadius:number,capacity:?number}>} [parameters.levels=[]] - Simpler objects of the kind: a level
 	 * is drawn in place of the object, or of the level before it, once the bounding sphere of a copy is smaller on the
 	 * screen than its screen radius in pixels. The screen radii decrease, and are larger than the one of the impostor.
+	 * A level can have a capacity of its own: growing one later creates its instanced meshes again, which takes a moment.
 	 * @param {boolean} [parameters.copyAttribute=false] - Whether the geometries of the object and of the levels get the
 	 * instanced attribute `copy`, the index of the copy each part belongs to: their materials can read data of the copies
 	 * with it, for example the position in the space of the copy from a texture of the inverse matrices. The geometries
@@ -191,7 +193,7 @@ class ImpostorForest extends Group {
 		const tiers = [ object, ...levels.map( ( level ) => level.object ) ].map( ( tierObject, i ) => ( {
 			sources: i === 0 ? sources : getSources( tierObject ),
 			screenRadius: i < levels.length ? levels[ i ].screenRadius : 0,
-			capacity: Math.max( 1, capacity ),
+			capacity: Math.max( 1, i === 0 ? capacity : ( levels[ i - 1 ].capacity ?? capacity ) ),
 			copyAttribute,
 			meshes: new Group(),
 			near: []
@@ -291,9 +293,12 @@ class ImpostorForest extends Group {
 	 *
 	 * @param {Camera} camera - The camera the forest is rendered with.
 	 * @param {number} height - The height of the render target in pixels.
+	 * @param {number} [firstLevel=0] - The first level which is drawn: `1` draws the copies which would be drawn as the
+	 * object as its first level, for example in a shadow pass, where the object is more than is seen. The last level of
+	 * a kind is not drawn in place of the others.
 	 * @return {boolean} Whether the selection changed.
 	 */
-	update( camera, height ) {
+	update( camera, height, firstLevel = 0 ) {
 
 		// the scale of the radius of a bounding sphere on the screen, like the meshlet drawing pipeline
 
@@ -301,10 +306,11 @@ class ImpostorForest extends Group {
 
 		_eye.setFromMatrixPosition( camera.matrixWorld );
 
-		if ( this._needsSelection === false && scale === this._scale && _eye.distanceToSquared( this._eye ) < this.step * this.step ) return false;
+		if ( this._needsSelection === false && firstLevel === this._firstLevel && scale === this._scale && _eye.distanceToSquared( this._eye ) < this.step * this.step ) return false;
 
 		this._eye.copy( _eye );
 		this._scale = scale;
+		this._firstLevel = firstLevel;
 		this._needsSelection = false;
 
 		let changed = false;
@@ -333,7 +339,7 @@ class ImpostorForest extends Group {
 
 					const radius = radii[ i ] * scale / Math.max( distance, 1e-6 );
 
-					let t = 0;
+					let t = Math.max( 0, Math.min( firstLevel, tiers.length - 2 ) );
 
 					while ( t < tiers.length - 1 && radius < tiers[ t ].screenRadius ) t ++;
 
@@ -410,6 +416,62 @@ class ImpostorForest extends Group {
 		if ( changed ) this.version ++;
 
 		return changed;
+
+	}
+
+	/**
+	 * Draws the first copy of every kind as its object and as each of its levels in the next render, whatever its
+	 * size on the screen: the render compiles the materials of all of them, which would otherwise hold up the first
+	 * frame a level is drawn in. Call it once before a first render, for example behind a loading screen; the next
+	 * {@link ImpostorForest#update} selects the copies again.
+	 *
+	 * A meshlet drawing pipeline sizes its buffers by the instances it draws, and creates them again when there are
+	 * more, which takes a moment too: `share` of the capacity of each level is drawn, so the buffers have room for as
+	 * many from the start.
+	 *
+	 * @param {number} [share=0] - The share of the capacity of the object and of each level which is drawn, at least one copy.
+	 */
+	warm( share = 0 ) {
+
+		for ( const kind of this.kinds ) {
+
+			if ( kind.count === 0 ) continue;
+
+			for ( const tier of kind.tiers ) {
+
+				for ( const source of tier.sources ) {
+
+					const mesh = source.mesh;
+
+					const copies = Math.max( 1, Math.min( tier.capacity, Math.ceil( tier.capacity * share ) ) );
+
+					let at = 0;
+
+					for ( let c = 0; c < copies; c ++ ) {
+
+						for ( let p = 0; p < source.matrices.length; p ++ ) {
+
+							_matrix.multiplyMatrices( kind.matrices[ c % kind.count ], source.matrices[ p ] ).toArray( mesh.instanceMatrix.array, at * 16 );
+
+							at ++;
+
+						}
+
+					}
+
+					mesh.count = at;
+					mesh.visible = true;
+					mesh.instanceMatrix.needsUpdate = true;
+
+				}
+
+				tier.near = [ - 1 ];
+
+			}
+
+		}
+
+		this._needsSelection = true;
 
 	}
 

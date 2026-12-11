@@ -31,8 +31,8 @@ import { OctahedralImpostorAtlas } from 'three/addons/utils/OctahedralImpostorAt
 const ShadeSize = 4096;
 
 /** How far round the camera the trees' shade is drawn (m), and how far the camera goes before it is drawn again. */
-const ShadeReach = 220;
-const ShadeStep = 24;
+const ShadeReach = 232;
+const ShadeStep = 32;
 
 /** How high the trees' shade map reaches above and below the camera (m). */
 const ShadeHigh = 120;
@@ -258,7 +258,7 @@ export class Trees {
 
 				const object = new THREE.Group();
 				build( coarse.meshes, reduced, object, null );
-				return { object, screenRadius: meta.radius * CoarseCell / coarse.cell };
+				return { object, screenRadius: meta.radius * CoarseCell / coarse.cell, capacity: Math.min( trees.length, 256 ) };
 
 			} ).filter( level => level.screenRadius > ImpostorRadius * 1.15 );
 			// The light inside the tree, from one of the reduced trees (it is smooth: the tree as modelled would say no more).
@@ -319,9 +319,10 @@ export class Trees {
 			boxed.name = `${ kind } impostor`;
 			const farLevel = new THREE.Group();
 			farLevel.add( boxed );
-			levels.push( { object: farLevel, screenRadius: ImpostorRadius } );
+			levels.push( { object: farLevel, screenRadius: ImpostorRadius, capacity: trees.length } );
 
-			const added = this.forest.addKind( tree, { levels, copyAttribute: true, capacity: 48 } );
+			// (Room from the start for as many trees as each may have to draw: making room later takes a moment, which is felt as one walks.)
+			const added = this.forest.addKind( tree, { levels, copyAttribute: true, capacity: Math.min( trees.length, 64 ) } );
 			this._far.push( added.tiers[ added.tiers.length - 1 ].meshes );
 
 			const matrices = trees.map( tree => new THREE.Matrix4().compose( new THREE.Vector3( ...tree.position ), turned.setFromAxisAngle( up, tree.turn ?? 0 ), new THREE.Vector3().setScalar( tree.scale ?? 1 ) ) );
@@ -339,6 +340,11 @@ export class Trees {
 		}
 
 		this.scene.updateMatrixWorld( true );
+
+		// The meshlets of every mesh are made now, while the page is loading: left to the first frame a
+		// kind of tree comes near, making them holds that frame up - and the frames after it draw the tree
+		// with nothing left out, until they are there.
+		await this.renderer.drawingPipeline?.prepareAsync?.( this.scene, this._camera );
 
 	}
 
@@ -580,11 +586,21 @@ export class Trees {
 
 		// Which trees are near enough to be drawn as they are modelled: the others are their impostors.
 		this.forest.update( eye, height );
+
 		this._frame.value = ( this._frame.value + 1 ) % 64;
 
 		// Their shade - the trees round the camera, as the sun sees them - when the sun has turned (the lawn's sun turns in steps) or the camera has gone some way.
 		const far = Math.max( Math.abs( camera.position[ 0 ] - this._shadeMiddle.x ), Math.abs( camera.position[ 2 ] - this._shadeMiddle.z ) );
 		if ( toSun.y > 0.02 && ( ! this._shadeDrawn || far > ShadeStep || this._shadeSun.distanceToSquared( toSun ) > 1e-10 ) ) this._drawShade( core, toSun, camera );
+
+		// (In the first frame every kind is drawn once in each of its ways, so that none of them has its
+		// shaders still to make the first time a tree comes near enough for it.)
+		if ( this._warmed !== true ) {
+
+			this.forest.warm( 0.5 );   // (and with room in three.js's buffers for half of what each way may come to draw: making room later holds a frame up)
+			this._warmed = true;
+
+		}
 
 		const before = renderer.getRenderTarget();
 		this.scene.overrideMaterial = null;
@@ -619,15 +635,19 @@ export class Trees {
 		// (Drawn with the trees at a finer level of detail than a texel of the map asks for: a trunk coarser
 		// in the map than it is in the picture would shade itself in bands.)
 		const pipeline = renderer.drawingPipeline, threshold = pipeline?.lodThreshold;
-		if ( threshold !== undefined ) pipeline.lodThreshold = 0.25;
+		if ( threshold !== undefined ) pipeline.lodThreshold = 1.2;
 		const before = renderer.getRenderTarget();
 		this.scene.overrideMaterial = this._shadeMaterial;
+		// (The trees nearest the camera are drawn here as their first reduced trees: as they are modelled they
+		// are far more than a shade needs, and drawing them so from the sun's side held the frame up.)
+		this.forest.update( this._camera, this._target.height, 1 );
 		for ( const far of this._far ) far.visible = false;   // (only the trees drawn as they are modelled: an impostor's box would shade as a box)
 		renderer.setRenderTarget( this._shade );
 		renderer.render( this.scene, eye );
 		renderer.setRenderTarget( before );
 		this.scene.overrideMaterial = null;
 		for ( const far of this._far ) far.visible = true;
+		this.forest.update( this._camera, this._target.height, 0 );
 		if ( threshold !== undefined ) pipeline.lodThreshold = threshold;
 
 		// The world to the map's clip space, as three.js drew it - and with y turned over, for whoever

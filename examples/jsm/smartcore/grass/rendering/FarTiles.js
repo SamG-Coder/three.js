@@ -104,7 +104,7 @@ export const FadeSeconds = 0.4;
  * milliseconds; and while tiles in view have no picture at all, more.
  */
 const Budget = 1_500_000;
-const FillBudget = 5_000_000;
+const FillBudget = 3_000_000;
 
 /** The tallest anything grows on a far tile (m): GrassField's on land, with a little over. */
 export const TallestPlants = 0.6;

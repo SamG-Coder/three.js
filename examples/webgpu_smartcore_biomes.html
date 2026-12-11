@@ -58,7 +58,7 @@
 			//
 			// Options, as the original's command line has them: ?seed=7&weather=broken&lawn=patchy&time=15
 			// &timescale=10&paused&fly&eye-height=30&east=0&south=0&yaw=90&pitch=-12&fov=70&exposure=0.3
-			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1&no-weave&no-intro&no-trees&trees=1500&trees-reach=900&no-meshlets
+			// &wind=3&turn=5&no-far-tiles&far-pictures=2048&workers=8&direct-blades&baked-far-light&no-taa&no-lawn&map=flat&samples=4&width=1600&height=900&scale=1&no-weave&no-intro&walk-test=100&run&no-trees&trees=1500&trees-reach=900&no-meshlets
 
 			import * as THREE from 'three/webgpu';
 			import { texture, uv } from 'three/tsl';
@@ -419,10 +419,12 @@
 				const intro = { on: ! params.has( 'no-intro' ), turned: 0, most: MostFirstFrames + ( params.has( 'no-intro' ) ? 0 : 600 ) };
 				if ( intro.on ) document.body.classList.add( 'intro' );
 
+				let forced = null;   // (what a test asks of the camera, in place of the keys)
+
 				const update = realSeconds => {
 
 					view.look.turn( turn * DegreesToRadians * realSeconds );
-					const asked = controls.read();
+					const asked = forced ?? controls.read();
 
 					// On foot the wheel does nothing here (the original goes through the hand's slots with it); flying, it is the camera's speed.
 					if ( view.mode === CameraMode.Walk ) asked.speedSteps = 0;
@@ -506,7 +508,79 @@
 				} );
 
 				// For looking in from outside (tests, stills).
-				window.smartcore = { core, camera, sun, weather, lawn, wind, clock, land, view, errors, renderer, quad, oak, frames: 0 };
+				// A test of walking (or, `fast`, running) so far straight on, a sixtieth of a second a frame: each
+				// frame's time on this thread, part by part, and until the GPU is done with it; and what happened
+				// in it - pictures of the far ground made, tiles in view with no picture yet, the trees near
+				// chosen anew, their shade drawn again. For finding what a frame that takes long took long over:
+				//   await smartcore.walkTest( 100 )      (or &walk-test=100 in the address)
+				const walkTest = async ( metres = 100, { fast = false, turn = 0 } = {} ) => {
+
+					renderer.setAnimationLoop( null );
+					intro.turned = 2 * Math.PI;
+					loading.classList.add( 'done' );
+					document.body.classList.remove( 'intro' );
+					const device = core.device, lawnDraws = core._lawn, dt = 1 / 60;
+					const frame = async asked => {
+
+						forced = asked;
+						const t0 = performance.now();
+						if ( turn !== 0 ) view.look.turn( turn * DegreesToRadians * dt );
+						update( dt );
+						const t1 = performance.now();
+						oak?.draw( core, camera );
+						const t2 = performance.now();
+						core.drawFrame( camera, sun, weather, clock.time, lawn.settings, wind, lawnTime, drawLawn );
+						renderer.render( quad, quad.camera );
+						const t3 = performance.now();
+						await device.queue.onSubmittedWorkDone();
+						return [ t0, t1, t2, t3, performance.now() ];
+
+					};
+
+					// (standing still first, until the picture has come together)
+					const still = { look: [ 0, 0 ], move: [ 0, 0 ], rise: 0, fast: false, crouch: false, jump: false, speedSteps: 0 };
+					for ( let n = 0; n < 600; n ++ ) { await frame( still ); if ( n > 60 && ! core.settling ) break; }
+
+					const from = [ camera.position[ 0 ], camera.position[ 2 ] ], frames = [];
+					let drawnBefore = lawnDraws._farDrawn, chosen = oak?.forest.version ?? 0, shadeAt = oak ? oak._shadeMiddle.x + ',' + oak._shadeMiddle.z : '';
+					const walked = () => Math.hypot( camera.position[ 0 ] - from[ 0 ], camera.position[ 2 ] - from[ 1 ] );
+					while ( walked() < metres && frames.length < 60 * 600 ) {
+
+						const t = await frame( { ...still, move: [ 0, 1 ], fast } );
+						const shade = oak ? oak._shadeMiddle.x + ',' + oak._shadeMiddle.z : '';
+						frames.push( {
+							n: frames.length, at: + walked().toFixed( 1 ), total: t[ 4 ] - t[ 0 ], update: t[ 1 ] - t[ 0 ], trees: t[ 2 ] - t[ 1 ], scene: t[ 3 ] - t[ 2 ], gpu: t[ 4 ] - t[ 3 ],
+							pictures: lawnDraws._farDrawn - drawnBefore, missing: core.settling, chosen: ( oak?.forest.version ?? 0 ) !== chosen, shade: shade !== shadeAt,
+						} );
+						drawnBefore = lawnDraws._farDrawn; chosen = oak?.forest.version ?? 0; shadeAt = shade;
+
+					}
+
+					forced = null;
+					const sorted = frames.map( f => f.total ).sort( ( a, b ) => a - b ), share = q => sorted[ Math.min( sorted.length - 1, Math.floor( q * sorted.length ) ) ];
+					const middle = share( 0.5 ), round = x => + x.toFixed( 2 );
+					let longest = 0, run = 0;
+					for ( const f of frames ) { run = f.missing ? run + 1 : 0; longest = Math.max( longest, run ); }
+					const mean = pick => round( frames.reduce( ( sum, f ) => sum + pick( f ), 0 ) / frames.length );
+					const report = {
+						size: [ core.extent.width, core.extent.height ], metres: + walked().toFixed( 1 ), frames: frames.length,
+						ms: { middle: round( middle ), p95: round( share( 0.95 ) ), p99: round( share( 0.99 ) ), worst: round( sorted[ sorted.length - 1 ] ) },
+						mean: { update: mean( f => f.update ), trees: mean( f => f.trees ), scene: mean( f => f.scene ), gpu: mean( f => f.gpu ) },
+						slow: frames.filter( f => f.total > 2 * middle ).length,
+						missing: { frames: frames.filter( f => f.missing ).length, longest },
+						pictures: frames.reduce( ( sum, f ) => sum + f.pictures, 0 ),
+						chosen: frames.filter( f => f.chosen ).length, shade: frames.filter( f => f.shade ).length,
+						worst: [ ...frames ].sort( ( a, b ) => b.total - a.total ).slice( 0, 12 ).map( f => ( { ...f, total: round( f.total ), update: round( f.update ), trees: round( f.trees ), scene: round( f.scene ), gpu: round( f.gpu ) } ) ),
+					};
+					console.log( 'walk test', JSON.stringify( report, null, 1 ) );
+					window.smartcore.walkReport = report;
+					window.smartcore.walkFrames = frames;
+					return report;
+
+				};
+
+				window.smartcore = { core, camera, sun, weather, lawn, wind, clock, land, view, errors, renderer, quad, oak, frames: 0, walkTest };
+				if ( params.has( 'walk-test' ) ) walkTest( number( 'walk-test' ) || 100, { fast: params.has( 'run' ) } ).then( report => { status.textContent = `walk test: ${ report.metres } m in ${ report.frames } frames; a frame ${ report.ms.middle } ms, worst ${ report.ms.worst } ms, ${ report.slow } slow; tiles missing in ${ report.missing.frames } frames (see the console)`; } );
 
 			}
 
