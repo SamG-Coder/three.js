@@ -1,0 +1,27 @@
+[
+  {
+    "path": "build/three.core.js",
+    "baseSha256": "f7cc925d35e676ef611dc9416f4eb5f8bc1957ce7334f6100800351b9bf34d94",
+    "editedSha256": "949668dbcb7f35a489e75a52847a497d8c38e9847afdf31d71d491f44c4debb9"
+  },
+  {
+    "path": "build/three.module.js",
+    "baseSha256": "16736c1ffb934e05b9d4758d98f88656432c96937a771194e3b073035238d000",
+    "editedSha256": "c135c398c648509c852488e70cdb0c130a78d3ce492c0eb9c8d811105ffd5dd3"
+  },
+  {
+    "path": "build/three.nodes.js",
+    "baseSha256": "e3f0c772de07da818c9808814b5cb3c97c1790fbde62b5952e3dbe889539fe16",
+    "editedSha256": "e3f0c772de07da818c9808814b5cb3c97c1790fbde62b5952e3dbe889539fe16"
+  },
+  {
+    "path": "build/three.tsl.js",
+    "baseSha256": "99593a3a590521c1a77223b8a45f526cb4c8c8905317d3837a4e1066cccbd27c",
+    "editedSha256": "99593a3a590521c1a77223b8a45f526cb4c8c8905317d3837a4e1066cccbd27c"
+  },
+  {
+    "path": "build/three.webgpu.js",
+    "baseSha256": "dacce0ab64d4793e1dd517d655daf099670807c9afed1a4c230bd1c006aa76d5",
+    "editedSha256": "3176bf8f9907967742e875bb0291a58869088236aff9dcafe3c01f9409781c62"
+  }
+]
