@@ -274,7 +274,7 @@ export default QUnit.module( 'Maths', () => {
 			assert.ok( a.center.equals( new Vector3( 1, 0, 0 ) ), 'Passed!' );
 			assert.ok( a.radius === 2, 'Passed!' );
 
-			// d contains c (demonstrates why it is necessary to process two points in union)
+			// d contains c
 
 			const c = new Sphere( new Vector3(), 1 );
 			const d = new Sphere( new Vector3( 1, 0, 0 ), 4 );
@@ -293,6 +293,18 @@ export default QUnit.module( 'Maths', () => {
 
 			assert.ok( e.center.equals( new Vector3( 0, 0, 0 ) ), 'Passed!' );
 			assert.ok( e.radius === 4, 'Passed!' );
+
+			const outer = new Sphere( new Vector3( 3, 4, 0 ), 3 );
+			const inner = new Sphere( new Vector3(), 2 );
+			const result = outer.clone().union( inner );
+
+			assert.ok( result.center.distanceTo( new Vector3( 1.8, 2.4, 0 ) ) < eps );
+			assert.strictEqual( result.radius, 5 );
+			assert.ok( result.clone().union( inner ).equals( result ), 'An enclosed sphere leaves the result unchanged' );
+			assert.ok( result.clone().union( new Sphere() ).equals( result ), 'An empty sphere leaves the result unchanged' );
+
+			const unbounded = new Sphere( new Vector3(), Infinity );
+			assert.ok( unbounded.clone().union( unbounded ).equals( unbounded ), 'Infinite bounds remain valid' );
 
 		} );
 

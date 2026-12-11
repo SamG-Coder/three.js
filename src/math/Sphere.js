@@ -3,7 +3,6 @@ import { Vector3 } from './Vector3.js';
 
 const _box = /*@__PURE__*/ new Box3();
 const _v1 = /*@__PURE__*/ new Vector3();
-const _v2 = /*@__PURE__*/ new Vector3();
 
 /**
  * An analytical 3D sphere defined by a center and radius. This class is mainly
@@ -336,33 +335,23 @@ class Sphere {
 	 */
 	union( sphere ) {
 
-		if ( sphere.isEmpty() ) {
+		if ( sphere.isEmpty() || this.radius === Infinity ) return this;
+		if ( this.isEmpty() ) return this.copy( sphere );
 
-			return this;
+		_v1.subVectors( sphere.center, this.center );
 
-		}
+		const distance = _v1.length();
+		const radiusDifference = sphere.radius - this.radius;
 
-		if ( this.isEmpty() ) {
+		// Containment also handles coincident centers.
+		if ( distance <= - radiusDifference ) return this;
+		if ( distance <= radiusDifference ) return this.copy( sphere );
 
-			this.copy( sphere );
+		// The two outermost points along the line of centers define the diameter.
+		const delta = ( distance + radiusDifference ) * 0.5;
 
-			return this;
-
-		}
-
-		if ( this.center.equals( sphere.center ) === true ) {
-
-			 this.radius = Math.max( this.radius, sphere.radius );
-
-		} else {
-
-			_v2.subVectors( sphere.center, this.center ).setLength( sphere.radius );
-
-			this.expandByPoint( _v1.copy( sphere.center ).add( _v2 ) );
-
-			this.expandByPoint( _v1.copy( sphere.center ).sub( _v2 ) );
-
-		}
+		this.center.addScaledVector( _v1, delta / distance );
+		this.radius += delta;
 
 		return this;
 
