@@ -110,8 +110,8 @@ class EventDispatcher {
 
 			event.target = this;
 
-			// Make a copy, in case listeners are removed while iterating.
-			const array = listenerArray.slice( 0 );
+			// Only a later listener can be removed before its turn.
+			const array = listenerArray.length > 1 ? listenerArray.slice() : listenerArray;
 
 			for ( let i = 0, l = array.length; i < l; i ++ ) {
 
